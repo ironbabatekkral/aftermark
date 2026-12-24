@@ -11,7 +11,7 @@ name = "aftermark"
 path = "src/main.rs"
 
 [dependencies]
-aftermark-core = { version = "0.3.1", path = "../aftermark-core" }
+aftermark-core = { version = "0.3.2", path = "../aftermark-core" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 ctrlc = "3"

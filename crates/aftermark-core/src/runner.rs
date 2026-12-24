@@ -77,7 +77,10 @@ pub fn run(request: &Request, control: &Control, mut on_phase: impl FnMut(Phase)
     let files = diff::compare(&request.places, &scanner, &files_before, &files_after);
 
     // For an .msi the program is msiexec, but the package is what needs a signature.
-    let checked = which::which(&request.program).unwrap_or_else(|_| program.clone());
+    let checked = which::which(&request.program)
+        .ok()
+        .and_then(|p| std::path::absolute(p).ok())
+        .unwrap_or_else(|| program.clone());
     let shown = Path::new(&request.program).file_name().unwrap_or(&request.program);
     let mut changes = system::compare(&system_before, &system_after);
     changes.extend(os::system::derive(&files, |path| path.into()));

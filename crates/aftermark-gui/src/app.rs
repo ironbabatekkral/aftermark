@@ -45,7 +45,7 @@ const UI_FONT: &str = if cfg!(windows) { "Segoe UI" } else { ".SystemUIFont" };
 enum Screen {
     Start,
     Confirm(PathBuf),
-    Running { title: String, phase: Phase, control: Control },
+    Running { program: PathBuf, phase: Phase, control: Control },
     Receipt(Box<Opened>),
 }
 
@@ -81,6 +81,8 @@ pub struct Aftermark {
     notice: Option<SharedString>,
     files_scroll: UniformListScrollHandle,
     paper_scroll: ScrollHandle,
+    /// The user was told that closing now loses the receipt.
+    warned_about_closing: bool,
 }
 
 impl Aftermark {
@@ -95,6 +97,8 @@ impl Aftermark {
             }
         })
         .detach();
+        let app = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| app.update(cx, Self::may_close).unwrap_or(true));
         let mut this = Self {
             focus,
             history: Vec::new(),
@@ -102,6 +106,7 @@ impl Aftermark {
             notice: None,
             files_scroll: UniformListScrollHandle::new(),
             paper_scroll: ScrollHandle::new(),
+            warned_about_closing: false,
         };
         this.load_history();
         if let Some(program) = std::env::args_os().nth(1) {
@@ -117,6 +122,16 @@ impl Aftermark {
             Ok(history) => self.history = history,
             Err(e) => self.notice = Some(format!("{e:#}").into()),
         }
+    }
+
+    fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.busy() || self.warned_about_closing {
+            return true;
+        }
+        self.warned_about_closing = true;
+        self.notice = Some("The receipt is not ready yet. Close again to give it up.".into());
+        cx.notify();
+        false
     }
 
     fn busy(&self) -> bool {
@@ -199,10 +214,11 @@ impl Aftermark {
                 return;
             }
         };
+        self.warned_about_closing = false;
         let control = Control::default();
         self.notice = None;
         self.screen =
-            Screen::Running { title: file_name(&program), phase: Phase::LookingBefore, control: control.clone() };
+            Screen::Running { program: program.clone(), phase: Phase::LookingBefore, control: control.clone() };
         cx.notify();
 
         let (messages, mut inbox) = mpsc::unbounded();
@@ -240,7 +256,11 @@ impl Aftermark {
                             this.load_history();
                         }
                         Message::Done(Err(e)) => {
-                            this.screen = Screen::Start;
+                            // Back to the choice, where the other way to run it is one click away.
+                            let before = std::mem::replace(&mut this.screen, Screen::Start);
+                            if let Screen::Running { program, .. } = before {
+                                this.screen = Screen::Confirm(program);
+                            }
                             this.notice = Some(format!("{e:#}").into());
                         }
                     }
@@ -1082,7 +1102,7 @@ impl Render for Aftermark {
         let content = match &self.screen {
             Screen::Start => self.start_screen(cx),
             Screen::Confirm(program) => self.confirm_screen(program, cx),
-            Screen::Running { title, phase, control } => self.running_screen(title, *phase, control),
+            Screen::Running { program, phase, control } => self.running_screen(&file_name(program), *phase, control),
             Screen::Receipt(opened) => self.receipt_screen(opened, cx),
         };
         div()

@@ -31,6 +31,8 @@ pub fn is_runnable(path: &Path) -> bool {
 
 pub(crate) fn resolve(program: &OsStr, args: &[OsString]) -> Result<(PathBuf, Vec<OsString>)> {
     let path = which::which(program).with_context(|| format!("Cannot find a program called {}", program.display()))?;
+    // Also turns forward slashes around, which later comparisons rely on.
+    let path = std::path::absolute(path)?;
     let is_msi = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("msi"));
     if is_msi {
         let mut msi_args = vec![OsString::from("/i"), path.into_os_string()];

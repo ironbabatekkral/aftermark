@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "aftermark-cli"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aftermark-core",
  "anyhow",
@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "aftermark-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "aftermark-gui"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aftermark-core",
  "anyhow",

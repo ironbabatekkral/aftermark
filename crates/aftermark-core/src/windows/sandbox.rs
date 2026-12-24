@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ELEVATION_REQUIRED, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ELEVATION_REQUIRED, ERROR_ILLEGAL_DLL_RELOCATION, HANDLE, HLOCAL,
+    LocalFree, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::Isolation::{
@@ -55,6 +56,8 @@ const SHOWN_AS: &str = "sandbox:";
 pub(crate) fn run(request: &Request, control: &Control, mut on_phase: impl FnMut(Phase)) -> Result<Receipt> {
     let program = which::which(&request.program)
         .with_context(|| format!("Cannot find a program called {}", request.program.display()))?;
+    // Also turns forward slashes around, which later comparisons rely on.
+    let program = std::path::absolute(program)?;
     if program.extension().is_some_and(|e| e.eq_ignore_ascii_case("msi")) {
         bail!("Windows installs .msi packages through a system service, which the sandbox cannot contain");
     }
@@ -435,8 +438,16 @@ fn launch(
         )
     };
     if let Err(e) = result {
+        if e.code() == ERROR_ILLEGAL_DLL_RELOCATION.to_hresult() {
+            bail!(
+                "This program was built to load at one fixed place in memory, and Windows does not allow that in \
+                 the sandbox. Nothing ran. It can only run outside the sandbox"
+            );
+        }
         if e.code() == ERROR_ELEVATION_REQUIRED.to_hresult() {
-            bail!("This program asks for administrator rights, which the sandbox does not give. Nothing ran");
+            bail!(
+                "This program asks for administrator rights, which the sandbox does not give. Nothing ran. It can only run outside the sandbox"
+            );
         }
         return Err(e).with_context(|| format!("Cannot start {} in the sandbox", program.display()));
     }

@@ -118,3 +118,38 @@ fn finishing_early_ends_what_is_left_inside() {
     .unwrap();
     assert!(r.stopped_early && !wrote(&r, "LATE"));
 }
+
+/// A copy of a Windows program with one field of its header changed.
+fn altered_program(folder: &Path, change: impl FnOnce(&mut Vec<u8>, usize)) -> std::path::PathBuf {
+    let mut bytes = fs::read(r"C:\Windows\System32\whoami.exe").unwrap();
+    let header = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+    change(&mut bytes, header);
+    let path = folder.join("altered.exe");
+    fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[test]
+fn a_program_fixed_in_memory_gets_a_clear_refusal() {
+    isolate();
+    let temp = TempDir::new().unwrap();
+    let mut request = request(temp.path(), "");
+    request.program = altered_program(temp.path(), |bytes, header| {
+        // IMAGE_FILE_RELOCS_STRIPPED, and an empty relocation directory.
+        bytes[header + 22] |= 1;
+        bytes[header + 24 + 152..header + 24 + 160].fill(0);
+    })
+    .into();
+    let error = run(&request, &Control::default(), |_| {}).unwrap_err().to_string();
+    assert!(error.contains("fixed place in memory") && error.contains("Nothing ran"), "{error}");
+}
+
+#[test]
+fn windows_own_programs_are_not_called_unsigned() {
+    isolate();
+    let temp = TempDir::new().unwrap();
+    let mut request = request(temp.path(), "");
+    request.program = "C:/Windows/System32/whoami.exe".into();
+    let r = run(&request, &Control::default(), |_| {}).unwrap();
+    assert!(r.unsigned.is_empty(), "{:?}", r.unsigned);
+}
