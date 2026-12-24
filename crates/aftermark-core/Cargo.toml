@@ -1,6 +1,6 @@
 [package]
 name = "aftermark-core"
-description = "Records what a program changed on a Windows PC"
+description = "Records what a program changed on your computer"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,8 @@ rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 which = "8"
+
+[target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
@@ -40,6 +42,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

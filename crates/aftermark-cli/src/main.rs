@@ -91,6 +91,7 @@ enum Cmd {
 }
 
 fn main() -> ExitCode {
+    sandbox::enter_if_asked();
     match dispatch(Cli::parse().command) {
         Ok(code) => code,
         Err(e) => {
@@ -172,11 +173,11 @@ fn dispatch(command: Cmd) -> Result<ExitCode> {
 /// The current folder, unless it is too broad to be a project.
 fn project_folder() -> Option<PathBuf> {
     let here = std::env::current_dir().ok()?;
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-    let windows = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let home = dirs::home_dir();
+    let system = std::env::var_os("SystemRoot").map_or_else(|| "/usr".into(), PathBuf::from);
     let broad = here.parent().is_none()
         || home.is_some_and(|h| h.ancestors().any(|a| same(a, &here)))
-        || windows.is_some_and(|w| here.ancestors().any(|a| same(a, &w)));
+        || here.ancestors().any(|a| same(a, &system));
     (!broad).then_some(here)
 }
 

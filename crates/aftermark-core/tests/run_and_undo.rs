@@ -1,5 +1,7 @@
 //! End-to-end runs against real folders and processes.
 
+#![cfg(windows)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

@@ -65,7 +65,7 @@ impl Diff<'_> {
         }
 
         // A name that only changed case is still the same file on Windows.
-        if !gone.is_empty() && !new.is_empty() {
+        if cfg!(windows) && !gone.is_empty() && !new.is_empty() {
             let fold = |e: &Entry| e.name.to_string_lossy().to_lowercase();
             let mut by_name: HashMap<String, &Entry> = gone.drain(..).map(|e| (fold(e), e)).collect();
             new.retain(|y| match by_name.remove(&fold(y)) {

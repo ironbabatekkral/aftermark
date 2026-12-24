@@ -37,7 +37,7 @@ pub struct Finding {
 
 pub const NO_FINDINGS: &str = "No known warning signs. That does not prove the program is safe.";
 
-const SYSTEM_RULES: [(SystemKind, Level, &str, &str); 11] = [
+const SYSTEM_RULES: [(SystemKind, Level, &str, &str); 13] = [
     (
         SystemKind::Certificate,
         Level::Warning,
@@ -50,9 +50,15 @@ const SYSTEM_RULES: [(SystemKind, Level, &str, &str); 11] = [
         "Changed Windows Defender exclusions",
         "Windows Defender does not scan excluded items.",
     ),
+    (
+        SystemKind::Privileged,
+        Level::Warning,
+        "Changed who can act as root",
+        "Setuid programs and sudo rules let ordinary users run things as root.",
+    ),
     (SystemKind::Hosts, Level::Warning, "Changed the hosts file", "It can send web addresses to a different server."),
     (SystemKind::Proxy, Level::Warning, "Changed proxy settings", "Web traffic can pass through another server."),
-    (SystemKind::Driver, Level::Warning, "Changed drivers", "Most drivers have full control over Windows."),
+    (SystemKind::Driver, Level::Warning, "Changed drivers", "Most drivers have full control over the system."),
     (
         SystemKind::Service,
         Level::Caution,
@@ -60,6 +66,12 @@ const SYSTEM_RULES: [(SystemKind, Level, &str, &str); 11] = [
         "Services run in the background, often with high rights.",
     ),
     (SystemKind::Startup, Level::Caution, "Changed startup entries", "These start every time you sign in."),
+    (
+        SystemKind::Shell,
+        Level::Caution,
+        "Changed shell startup files",
+        "Their commands run every time a shell or program starts.",
+    ),
     (SystemKind::Task, Level::Caution, "Changed scheduled tasks", "Tasks can start programs without you."),
     (SystemKind::Firewall, Level::Caution, "Changed firewall rules", "Rules decide which programs others can reach."),
     (SystemKind::Path, Level::Info, "Changed PATH", "Decides which program runs when you type a command."),
@@ -71,8 +83,8 @@ const SYSTEM_RULES: [(SystemKind, Level, &str, &str); 11] = [
     ),
 ];
 
-/// Built-in tools that installers and malware alike use to change Windows.
-const ADMIN_TOOLS: [&str; 13] = [
+/// Built-in tools that installers and malware alike use to change the system.
+const ADMIN_TOOLS: [&str; 21] = [
     "powershell.exe",
     "pwsh.exe",
     "wscript.exe",
@@ -86,6 +98,14 @@ const ADMIN_TOOLS: [&str; 13] = [
     "netsh.exe",
     "certutil.exe",
     "bitsadmin.exe",
+    "sudo",
+    "pkexec",
+    "su",
+    "systemctl",
+    "crontab",
+    "modprobe",
+    "insmod",
+    "iptables",
 ];
 
 /// Most serious first.
@@ -141,7 +161,7 @@ pub fn findings(receipt: &Receipt) -> Vec<Finding> {
         );
         add(
             Level::Caution,
-            "Used Windows admin or script tools",
+            "Used admin or script tools",
             "Installers use these too, but they can change almost anything.",
             activity
                 .processes

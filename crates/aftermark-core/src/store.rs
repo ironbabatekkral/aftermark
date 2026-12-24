@@ -17,12 +17,12 @@ pub struct Header {
     pub started: String,
 }
 
-/// `%LOCALAPPDATA%\Aftermark`, or `AFTERMARK_HOME` when set.
+/// `%LOCALAPPDATA%\Aftermark` or `~/.local/share/Aftermark`, or `AFTERMARK_HOME` when set.
 pub fn home() -> Result<PathBuf> {
     if let Some(home) = std::env::var_os("AFTERMARK_HOME") {
         return Ok(home.into());
     }
-    Ok(dirs::data_local_dir().context("Windows did not report a local app data folder")?.join("Aftermark"))
+    Ok(dirs::data_local_dir().context("The system did not report a data folder")?.join("Aftermark"))
 }
 
 fn receipts() -> Result<PathBuf> {

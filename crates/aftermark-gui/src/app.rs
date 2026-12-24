@@ -23,7 +23,17 @@ use crate::theme::*;
 
 actions!(aftermark, [NextControl, PreviousControl]);
 
-const RUNNABLE: [&str; 4] = ["exe", "msi", "bat", "cmd"];
+const NOT_RUNNABLE: &str = if cfg!(windows) {
+    "is not a program. Choose an .exe, .msi, .bat or .cmd file."
+} else {
+    "is not marked as a program. Run chmod +x on it first if you trust it."
+};
+const CHOICE: &str = if cfg!(windows) {
+    "Run it on this PC, with the same access as when you open it yourself. Or run it in a sandbox: it can go online, but cannot reach your files, and what it writes is deleted. Most installers need the first."
+} else {
+    "Run it on this computer, with the same access as when you start it yourself. Or run it in a sandbox: it can go online, but cannot reach your files, and what it writes is deleted. Programs with windows need the first."
+};
+const UI_FONT: &str = if cfg!(windows) { "Segoe UI" } else { ".SystemUIFont" };
 
 enum Screen {
     Start,
@@ -87,7 +97,9 @@ impl Aftermark {
             paper_scroll: ScrollHandle::new(),
         };
         this.load_history();
-        if let Some(newest) = this.history.first() {
+        if let Some(program) = std::env::args_os().nth(1) {
+            this.offer(Some(&program.into()), cx);
+        } else if let Some(newest) = this.history.first() {
             this.open(newest.id, cx);
         }
         this
@@ -142,9 +154,16 @@ impl Aftermark {
             prompt: Some("Choose".into()),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = answer.await {
-                this.update(cx, |this, cx| this.offer(paths.first(), cx)).ok();
-            }
+            let answer = answer.await;
+            this.update(cx, |this, cx| match answer {
+                Ok(Ok(Some(paths))) => this.offer(paths.first(), cx),
+                Ok(Err(e)) => {
+                    this.notice = Some(format!("Cannot open the file picker: {e}. Drop the file here instead.").into());
+                    cx.notify();
+                }
+                _ => {}
+            })
+            .ok();
         })
         .detach();
     }
@@ -154,13 +173,12 @@ impl Aftermark {
         if self.busy() {
             return;
         }
-        let runnable = path.extension().is_some_and(|e| RUNNABLE.iter().any(|r| e.eq_ignore_ascii_case(r)));
+        let runnable = runner::is_runnable(path);
         if runnable {
             self.notice = None;
             self.screen = Screen::Confirm(path.clone());
         } else {
-            self.notice =
-                Some(format!("{} is not a program. Choose an .exe, .msi, .bat or .cmd file.", file_name(path)).into());
+            self.notice = Some(format!("{} {NOT_RUNNABLE}", file_name(path)).into());
         }
         cx.notify();
     }
@@ -239,7 +257,7 @@ impl Aftermark {
     fn save_image(&mut self, cx: &mut Context<Self>) {
         let Some(opened) = self.opened() else { return };
         let receipt = opened.receipt.clone();
-        let folder = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Pictures")).unwrap_or_default();
+        let folder = dirs::picture_dir().or_else(dirs::home_dir).unwrap_or_default();
         let answer = cx.prompt_for_new_path(&folder, Some(&format!("aftermark-{:04}.png", receipt.id)));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = answer.await else { return };
@@ -408,20 +426,23 @@ impl Aftermark {
         self.message([
             heading(&format!("Run {}?", file_name(program))).into_any_element(),
             div().text_color(rgb(INK_SOFT)).child(program.display().to_string()).into_any_element(),
-            div()
-                .child("Run it on this PC, with the same access as when you open it yourself. Or run it in a sandbox: it can go online, but cannot reach your files, and what it writes is deleted. Most installers need the first.")
-                .into_any_element(),
+            div().child(CHOICE).into_any_element(),
             div()
                 .flex()
                 .gap(px(8.))
-                .child(button("run", "Run it", false).on_click(cx.listener(move |this, _, _, cx| this.start(path.clone(), false, cx))))
+                .child(
+                    button("run", "Run it", false)
+                        .on_click(cx.listener(move |this, _, _, cx| this.start(path.clone(), false, cx))),
+                )
                 .child(button("run-sandbox", "Run in sandbox", false).on_click(cx.listener(move |this, _, _, cx| {
                     this.start(sandbox_path.clone(), true, cx);
                 })))
-                .child(button("cancel", "Cancel", true).border_color(rgb(INK_SOFT)).on_click(cx.listener(|this, _, _, cx| {
-                    this.screen = Screen::Start;
-                    cx.notify();
-                })))
+                .child(button("cancel", "Cancel", true).border_color(rgb(INK_SOFT)).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.screen = Screen::Start;
+                        cx.notify();
+                    },
+                )))
                 .into_any_element(),
         ])
     }
@@ -646,7 +667,7 @@ fn undo_preview(plan: &Plan, row: Div, cx: &mut Context<Aftermark>) -> Div {
         .bg(rgb(RAIL))
         .child(if blocked {
             format!(
-                "This run installed {}. Remove it from Windows Settings instead, so nothing is left broken.",
+                "This run installed {}. Uninstall it the usual way instead, so nothing is left broken.",
                 plan.installed.join(", ")
             )
         } else {
@@ -780,7 +801,11 @@ fn network_list(opened: &Opened, cx: &mut Context<Aftermark>) -> AnyElement {
                     .items_start()
                     .gap(px(8.))
                     .child(div().text_color(rgb(TEXT_SOFT)).child(
-                        "Run Aftermark as administrator to record site names. Or ask DNS who these addresses belong to, which goes online.",
+                        if cfg!(windows) {
+                            "Run Aftermark as administrator to record site names. Or ask DNS who these addresses belong to, which goes online."
+                        } else {
+                            "DNS may know who these addresses belong to. Asking goes online."
+                        },
                     ))
                     .child(button("lookup", label, false).on_click(cx.listener(|this, _, _, cx| this.look_up_names(cx)))),
             )
@@ -821,7 +846,7 @@ impl Render for Aftermark {
             .flex()
             .bg(rgb(COUNTER))
             .text_color(rgb(TEXT))
-            .font_family("Segoe UI")
+            .font_family(UI_FONT)
             .text_size(px(14.))
             .line_height(px(20.))
             .child(self.rail(cx))

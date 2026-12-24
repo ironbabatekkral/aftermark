@@ -1,6 +1,6 @@
 [package]
 name = "aftermark-cli"
-description = "Get a receipt for what any program changed on your Windows PC"
+description = "Get a receipt for what any program changed on your computer"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,8 +11,12 @@ name = "aftermark"
 path = "src/main.rs"
 
 [dependencies]
-aftermark-core = { version = "0.2.0", path = "../aftermark-core" }
+aftermark-core = { version = "0.3.0", path = "../aftermark-core" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
+dirs = "7"
 serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

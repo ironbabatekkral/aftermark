@@ -279,7 +279,9 @@ pub fn tilde(path: &str) -> String {
     let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
     match (path.get(..home.len()), path.get(home.len()..)) {
         (Some(start), Some(rest))
-            if !home.is_empty() && start.eq_ignore_ascii_case(&home) && (rest.is_empty() || rest.starts_with('\\')) =>
+            if !home.is_empty()
+                && start.eq_ignore_ascii_case(&home)
+                && (rest.is_empty() || rest.starts_with(std::path::MAIN_SEPARATOR)) =>
         {
             format!("~{rest}")
         }

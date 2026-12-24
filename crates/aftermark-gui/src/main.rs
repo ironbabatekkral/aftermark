@@ -9,6 +9,7 @@ use aftermark_core::render;
 use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 
 fn main() {
+    aftermark_core::sandbox::enter_if_asked();
     gpui_platform::application().run(|cx: &mut App| {
         cx.text_system().add_fonts(vec![Cow::Borrowed(render::FONT)]).expect("the bundled font is valid");
         cx.bind_keys([

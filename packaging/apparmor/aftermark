@@ -1,0 +1,8 @@
+# Lets Aftermark create sandboxes on Ubuntu 24.04 and later, which otherwise refuses user
+# namespaces to ordinary programs. It adds no other limits or rights.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile aftermark /usr/local/bin/aftermark{,-gui} flags=(unconfined) {
+  userns,
+}

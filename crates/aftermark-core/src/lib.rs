@@ -1,7 +1,11 @@
-//! Snapshots a PC before and after a program runs, and turns the difference into a receipt.
+//! Snapshots a computer before and after a program runs, and turns the difference into a receipt.
 
-#[cfg(not(windows))]
-compile_error!("Aftermark supports Windows only.");
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("Aftermark supports Windows and Linux.");
+
+#[cfg_attr(windows, path = "windows/mod.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/mod.rs")]
+mod os;
 
 pub mod activity;
 pub mod diff;
@@ -11,7 +15,6 @@ pub mod risk;
 pub mod runner;
 pub mod sandbox;
 pub mod scan;
-pub mod signature;
 pub mod store;
 pub mod system;
 pub mod undo;

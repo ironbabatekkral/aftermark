@@ -1,5 +1,7 @@
 //! Checks that the sandbox holds, using real processes.
 
+#![cfg(windows)]
+
 use std::fs;
 use std::path::Path;
 

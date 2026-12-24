@@ -7,8 +7,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-aftermark-core = { version = "0.2.0", path = "../aftermark-core" }
+aftermark-core = { version = "0.3.0", path = "../aftermark-core" }
 anyhow = "1"
+dirs = "7"
 futures = "0.3"
 gpui = "0.3.0"
-gpui_platform = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
