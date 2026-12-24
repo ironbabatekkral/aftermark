@@ -118,6 +118,9 @@ pub fn findings(receipt: &Receipt) -> Vec<Finding> {
     };
 
     for (kind, level, title, why) in SYSTEM_RULES {
+        let only_removed = receipt.system.iter().filter(|s| s.kind == kind).all(|s| s.change == Change::Removed);
+        // Taking something away is rarely an attack, and often another program cleaning up.
+        let level = if only_removed && level == Level::Warning { Level::Caution } else { level };
         let items = receipt.system.iter().filter(|s| s.kind == kind).map(|s| {
             let verb = match s.change {
                 Change::Added => "Added",
@@ -215,6 +218,14 @@ mod tests {
         let found = findings(&receipt(vec![certificate], &[443]));
         assert_eq!(found.iter().map(|f| f.level).collect::<Vec<_>>(), [Level::Warning, Level::Info]);
         assert_eq!(found[0].items, ["Added AB12"]);
+    }
+
+    #[test]
+    fn a_removed_driver_is_less_alarming_than_a_new_one() {
+        let driver = |change| SystemChange { kind: SystemKind::Driver, change, name: "x".into(), detail: None };
+        let level = |changes| findings(&receipt(changes, &[]))[0].level;
+        assert_eq!(level(vec![driver(Change::Removed)]), Level::Caution);
+        assert_eq!(level(vec![driver(Change::Removed), driver(Change::Added)]), Level::Warning);
     }
 
     #[test]

@@ -82,7 +82,9 @@ Only the program file is copied in. `--bring` copies a folder too and starts the
 | Writing to system folders | Fails | Seems to work, and goes on the receipt |
 | Installers | Mostly do not work | Many work, including `dpkg -i` |
 | Programs with windows | Work | Not supported yet |
-| Refused | `.msi`, anything that needs administrator rights, programs built for a fixed memory address (7-Zip's installer, for example) | Running it as root |
+| Refused | `.msi`, programs built for a fixed memory address (7-Zip's installer, for example) | Running it as root |
+
+Programs that ask for administrator rights start without them, so they usually stop with an error.
 
 A sandbox is weaker than a virtual machine, because the program shares your system's kernel. For real malware, use a virtual machine. On Windows the program also shares your screen. On Linux with the network on, it can reach services on your own computer, and on kernels before 6.12 that can include the X server.
 
