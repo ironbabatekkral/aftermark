@@ -4,7 +4,7 @@ Get a receipt for what any program changed on your Windows PC.
 
 ![An Aftermark receipt](docs/receipt.png)
 
-Aftermark looks at your PC, runs a program, looks again and prints the difference: new, changed and removed files, installed programs, startup entries, services, drivers, scheduled tasks, `PATH` entries and environment variables.
+Aftermark looks at your PC, runs a program, looks again and prints the difference: new, changed and removed files, installed programs, startup entries, services, drivers, scheduled tasks, firewall rules, root certificates, `PATH` entries and more. It also lists the servers the program connected to and points out what deserves a second look.
 
 **It is not a sandbox.** The program runs for real, with the access you give it. Do not use Aftermark to try out malware.
 
@@ -15,6 +15,7 @@ aftermark run -- setup.exe
 aftermark run --title "npm install" --png receipt.png -- npm install
 aftermark list
 aftermark show 1 --all
+aftermark risks 1         # what is worth a look, and every connection
 aftermark undo 1          # preview only
 aftermark undo 1 --yes
 aftermark restore 1
@@ -27,6 +28,20 @@ The current folder is included, so it works for project tools as well as install
 ## Desktop app
 
 Run `aftermark-gui`, then drop an `.exe`, `.msi`, `.bat` or `.cmd` file on the window. It is built with [GPUI](https://gpui.rs), the UI framework behind the Zed editor.
+
+## Risks and connections
+
+Each receipt is checked against a fixed set of rules:
+
+| Level | Examples |
+|---|---|
+| Warning | New root certificate, changed hosts file, changed proxy, new driver, Windows Defender exclusion |
+| Check | Startup entry, service, scheduled task, firewall rule, unsigned executable, plain HTTP, unusual port, open port, use of PowerShell and similar tools |
+| Info | HTTPS connections, `PATH` and environment variable changes |
+
+**This is not an antivirus.** Honest programs trigger some of these, and a clean receipt does not prove a program is safe.
+
+For connections, Aftermark shows the process, address and port. Site names come from the Windows DNS cache, which recent Windows versions only show to administrators. Without them, `aftermark risks 1 --lookup` or **Look up names** asks DNS who an address belongs to. That often gives a hosting company's server name, or nothing. It cannot see page addresses or what was sent. Connections are sampled about 20 times a second, so very short ones can be missed. UDP is not covered, which includes HTTP/3. Several names can share one address, so treat the name as a best guess.
 
 ## What undo does
 
@@ -42,11 +57,12 @@ Run `aftermark-gui`, then drop an `.exe`, `.msi`, `.bat` or `.cmd` file on the w
 - It looks at Program Files, ProgramData, AppData, the desktop and the top level of your user folder. Changes elsewhere, such as `C:\Windows`, are missed.
 - Temp folders, browser profiles and some Windows caches are left out because they change all the time.
 - A file created and deleted during the run leaves no trace.
-- When a program asks for administrator rights, its child processes cannot be followed. Start Aftermark as administrator to follow them.
+- When a program asks for administrator rights, some of its child processes can be missed. Windows Defender exclusions are only visible to administrators. Start Aftermark as administrator to cover both.
+- Work done by a Windows service on the program's behalf, such as most of an `.msi` install, shows up in the file and settings changes but not in the connections.
 
 ## Privacy
 
-Aftermark makes no network requests. Receipts are stored in `%LOCALAPPDATA%\Aftermark` and include the full command line, so avoid passing secrets as arguments. Values of environment variables are never stored. Receipt images shorten your user folder to `~`.
+Aftermark makes no network requests unless you ask it to look up names. Receipts are stored in `%LOCALAPPDATA%\Aftermark` and include the full command line, so avoid passing secrets as arguments. Values of environment variables and proxy settings are never stored. Receipt images list the servers a program connected to. Receipt images shorten your user folder to `~`.
 
 ## Build
 

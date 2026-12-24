@@ -48,6 +48,14 @@ pub(crate) fn save_new(receipt: &mut Receipt) -> Result<()> {
     Ok(())
 }
 
+/// Replaces a saved receipt.
+pub fn update(receipt: &Receipt) -> Result<()> {
+    let folder = receipts()?;
+    let temporary = folder.join(format!("{:04}.tmp", receipt.id));
+    fs::write(&temporary, serde_json::to_vec(receipt)?)?;
+    fs::rename(&temporary, folder.join(format!("{:04}.json", receipt.id))).context("Cannot save the receipt")
+}
+
 pub fn load(id: u32) -> Result<Receipt> {
     let path = receipts()?.join(format!("{id:04}.json"));
     let file = File::open(path).with_context(|| format!("There is no receipt {id}"))?;

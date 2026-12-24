@@ -1,4 +1,4 @@
-//! Startup entries, services, tasks, installed programs and environment variables.
+//! Windows settings a program can leave behind: startup entries, services, certificates and so on.
 
 use std::collections::BTreeMap;
 
@@ -18,11 +18,28 @@ pub enum SystemKind {
     Task,
     Path,
     Variable,
+    Certificate,
+    Exclusion,
+    Firewall,
+    Hosts,
+    Proxy,
 }
 
 impl SystemKind {
-    pub const ALL: [Self; 7] =
-        [Self::Program, Self::Startup, Self::Service, Self::Driver, Self::Task, Self::Path, Self::Variable];
+    pub const ALL: [Self; 12] = [
+        Self::Program,
+        Self::Certificate,
+        Self::Exclusion,
+        Self::Hosts,
+        Self::Proxy,
+        Self::Driver,
+        Self::Service,
+        Self::Startup,
+        Self::Task,
+        Self::Firewall,
+        Self::Path,
+        Self::Variable,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -33,6 +50,11 @@ impl SystemKind {
             Self::Task => "Scheduled tasks",
             Self::Path => "PATH entries",
             Self::Variable => "Env variables",
+            Self::Certificate => "Root certificates",
+            Self::Exclusion => "Defender exclusions",
+            Self::Firewall => "Firewall rules",
+            Self::Hosts => "Hosts file",
+            Self::Proxy => "Proxy settings",
         }
     }
 }
@@ -42,7 +64,8 @@ pub struct SystemChange {
     pub kind: SystemKind,
     pub change: Change,
     pub name: String,
-    /// Command line or version. Never set for environment variables, which can hold secrets.
+    /// Command line, version or rule. Never set for environment variables and proxy settings,
+    /// which can hold secrets.
     pub detail: Option<String>,
 }
 
@@ -67,6 +90,11 @@ const UNINSTALL_KEYS: [&str; 2] = [
 ];
 const SERVICES_KEY: &str = r"SYSTEM\CurrentControlSet\Services";
 const TASKS_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree";
+const CERTIFICATES_KEY: &str = r"Software\Microsoft\SystemCertificates\Root\Certificates";
+const FIREWALL_KEY: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
+/// Readable by administrators only.
+const EXCLUSIONS_KEY: &str = r"SOFTWARE\Microsoft\Windows Defender\Exclusions";
+const PROXY_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 const MACHINE_ENV_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
 pub fn read() -> State {
@@ -88,6 +116,17 @@ pub fn read() -> State {
                 insert(&mut state, SystemKind::Program, format!("{hive_name}\\{key}\\{sub}"), name, version);
             }
         }
+        if let Some(store) = open(hive, CERTIFICATES_KEY) {
+            for thumbprint in store.enum_keys().flatten() {
+                let location = format!("{hive_name}\\{thumbprint}");
+                insert(&mut state, SystemKind::Certificate, location, thumbprint, String::new());
+            }
+        }
+        for (name, value) in values(hive, PROXY_KEY) {
+            if ["ProxyEnable", "ProxyServer", "AutoConfigURL"].contains(&name.as_str()) {
+                insert(&mut state, SystemKind::Proxy, format!("{hive_name}\\{name}"), name, value);
+            }
+        }
         let env_key = if hive == HKEY_CURRENT_USER { "Environment" } else { MACHINE_ENV_KEY };
         for (name, value) in values(hive, env_key) {
             if name.eq_ignore_ascii_case("Path") {
@@ -100,6 +139,23 @@ pub fn read() -> State {
         }
     }
 
+    for (id, rule) in values(HKEY_LOCAL_MACHINE, FIREWALL_KEY) {
+        let field = |name: &str| rule.split('|').find_map(|part| part.strip_prefix(name)).map(str::to_owned);
+        // Built-in rules name a string resource, which says less than the program path.
+        let name = field("Name=").filter(|n| !n.starts_with('@')).or_else(|| field("App="));
+        insert(&mut state, SystemKind::Firewall, id.clone(), name.unwrap_or(id), rule);
+    }
+    for list in ["Paths", "Processes", "Extensions"] {
+        for (name, _) in values(HKEY_LOCAL_MACHINE, &format!("{EXCLUSIONS_KEY}\\{list}")) {
+            insert(&mut state, SystemKind::Exclusion, format!("{list}\\{name}"), name, String::new());
+        }
+    }
+    if let Some(windows) = std::env::var_os("SystemRoot")
+        && let Ok(hosts) = std::fs::read(std::path::Path::new(&windows).join(r"System32\drivers\etc\hosts"))
+    {
+        let content = String::from_utf8_lossy(&hosts).into_owned();
+        insert(&mut state, SystemKind::Hosts, "hosts".into(), "hosts".into(), content);
+    }
     if let Some(services) = open(HKEY_LOCAL_MACHINE, SERVICES_KEY) {
         for name in services.enum_keys().flatten() {
             let Ok(key) = services.open_subkey_with_flags(&name, KEY_READ) else { continue };
@@ -121,7 +177,7 @@ pub fn compare(before: &State, after: &State) -> Vec<SystemChange> {
         kind: *kind,
         change,
         name: item.name.clone(),
-        detail: (*kind != SystemKind::Variable && !item.value.is_empty()).then(|| item.value.clone()),
+        detail: (has_detail(*kind) && !item.value.is_empty()).then(|| item.value.clone()),
     };
     let mut out: Vec<_> = after
         .iter()
@@ -139,6 +195,10 @@ pub fn compare(before: &State, after: &State) -> Vec<SystemChange> {
         .collect();
     out.sort_by_key(|c| c.kind);
     out
+}
+
+fn has_detail(kind: SystemKind) -> bool {
+    !matches!(kind, SystemKind::Variable | SystemKind::Proxy | SystemKind::Hosts)
 }
 
 fn insert(state: &mut State, kind: SystemKind, location: String, name: String, value: String) {

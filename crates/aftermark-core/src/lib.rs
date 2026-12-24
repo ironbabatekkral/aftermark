@@ -3,11 +3,14 @@
 #[cfg(not(windows))]
 compile_error!("Aftermark supports Windows only.");
 
+pub mod activity;
 pub mod diff;
 pub mod places;
 pub mod render;
+pub mod risk;
 pub mod runner;
 pub mod scan;
+pub mod signature;
 pub mod store;
 pub mod system;
 pub mod undo;
@@ -53,7 +56,7 @@ pub struct Receipt {
     pub started: String,
     pub duration_ms: u64,
     pub exit_code: Option<i32>,
-    /// False when the program ran elevated, so its child processes could not be followed.
+    /// False when the program ran elevated, so some of its child processes may have been missed.
     pub children_followed: bool,
     /// True when the second look happened while the program was still running.
     pub stopped_early: bool,
@@ -61,6 +64,12 @@ pub struct Receipt {
     pub unreadable_folders: u32,
     pub system: Vec<system::SystemChange>,
     pub files: Vec<FileChange>,
+    /// Missing from receipts made before version 0.2.
+    #[serde(default)]
+    pub activity: Option<activity::Activity>,
+    /// Paths of executables without a valid signature.
+    #[serde(default)]
+    pub unsigned: Vec<String>,
 }
 
 impl Receipt {

@@ -1,5 +1,6 @@
 //! Runs a program between two looks at the PC.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
@@ -13,17 +14,17 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JobObjectBasicAccountingInformation, QueryInformationJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList, QueryInformationJobObject,
 };
-use windows::Win32::System::Threading::{CREATE_SUSPENDED, GetExitCodeProcess, WaitForSingleObject};
+use windows::Win32::System::Threading::{CREATE_SUSPENDED, GetExitCodeProcess, GetProcessId, WaitForSingleObject};
 use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, w};
 
+use crate::activity::{Activity, Watcher, processes};
 use crate::places::Places;
 use crate::scan::Scanner;
-use crate::{Receipt, diff, store, system};
+use crate::{Receipt, diff, signature, store, system};
 
 const POLL: Duration = Duration::from_millis(50);
 const ERROR_ELEVATION_REQUIRED: i32 = 740;
@@ -63,6 +64,7 @@ impl Control {
 }
 
 struct Outcome {
+    activity: Activity,
     exit_code: Option<i32>,
     children_followed: bool,
     stopped_early: bool,
@@ -86,6 +88,8 @@ pub fn run(request: &Request, control: &Control, mut on_phase: impl FnMut(Phase)
     let (files_after, system_after) = rayon::join(|| scanner.scan(), system::read);
     let files = diff::compare(&request.places, &scanner, &files_before, &files_after);
 
+    // For an .msi the program is msiexec, but the package is what needs a signature.
+    let checked = which::which(&request.program).unwrap_or_else(|_| program.clone());
     let shown = Path::new(&request.program).file_name().unwrap_or(&request.program);
     let mut receipt = Receipt {
         id: 0,
@@ -102,7 +106,9 @@ pub fn run(request: &Request, control: &Control, mut on_phase: impl FnMut(Phase)
         watched: request.places.roots.iter().map(|r| r.path.to_string_lossy().into_owned()).collect(),
         unreadable_folders: scanner.unreadable.load(Ordering::Relaxed),
         system: system::compare(&system_before, &system_after),
+        unsigned: signature::unsigned(&checked, &files),
         files,
+        activity: Some(outcome.activity),
     };
     store::save_new(&mut receipt)?;
     Ok(receipt)
@@ -132,10 +138,11 @@ fn execute(
     if let Some(folder) = &request.folder {
         command.current_dir(folder);
     }
+    let mut watcher = Watcher::new();
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) if e.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) => {
-            return execute_elevated(program, args, request.folder.as_deref(), control);
+            return execute_elevated(program, args, request, control, on_phase);
         }
         Err(e) => return Err(e).with_context(|| format!("Cannot start {}", program.display())),
     };
@@ -148,24 +155,43 @@ fn execute(
         }
     };
 
-    let mut exited_at = None;
     let mut exit_code = None;
-    loop {
-        if exited_at.is_none()
-            && let Some(status) = child.try_wait()?
-        {
+    let stopped_early = wait(request, control, on_phase, |exited| {
+        if !*exited && let Some(status) = child.try_wait()? {
             exit_code = status.code();
-            exited_at = Some(Instant::now());
-            if job.active()? > 0 {
+            *exited = true;
+        }
+        let pids = job.pids();
+        watcher.look(&pids);
+        Ok(!pids.is_empty())
+    })?;
+    Ok(Outcome { activity: watcher.finish(), exit_code, children_followed: true, stopped_early })
+}
+
+/// Polls until the program and its children are gone. `check` updates whether the program has
+/// exited and returns whether any of its processes are alive. Returns true if it gave up waiting.
+fn wait(
+    request: &Request,
+    control: &Control,
+    on_phase: &mut impl FnMut(Phase),
+    mut check: impl FnMut(&mut bool) -> Result<bool>,
+) -> Result<bool> {
+    let mut exited = false;
+    let mut exited_at = None;
+    loop {
+        let alive = check(&mut exited)?;
+        if exited {
+            if !alive {
+                return Ok(false);
+            }
+            if exited_at.is_none() {
+                exited_at = Some(Instant::now());
                 on_phase(Phase::WaitingForChildren);
             }
         }
-        if exited_at.is_some() && job.active()? == 0 {
-            return Ok(Outcome { exit_code, children_followed: true, stopped_early: false });
-        }
         let grace_over = matches!((exited_at, request.child_grace), (Some(at), Some(grace)) if at.elapsed() >= grace);
         if control.finished() || grace_over {
-            return Ok(Outcome { exit_code, children_followed: true, stopped_early: true });
+            return Ok(true);
         }
         std::thread::sleep(POLL);
     }
@@ -185,19 +211,22 @@ impl Drop for Owned {
 struct Job(Owned);
 
 impl Job {
-    fn active(&self) -> Result<u32> {
-        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-        // SAFETY: `info` is live and its exact size is passed.
+    fn pids(&self) -> HashSet<u32> {
+        const MOST: usize = 4096;
+        // JOBOBJECT_BASIC_PROCESS_ID_LIST: two u32 counts, then the ids.
+        let mut list = vec![0usize; 1 + MOST];
+        // SAFETY: the buffer is live, aligned and its exact size is passed. If there are more
+        // processes than fit, the call fails but still fills in as many as it can.
         unsafe {
-            QueryInformationJobObject(
+            let _ = QueryInformationJobObject(
                 Some(self.0.0),
-                JobObjectBasicAccountingInformation,
-                (&raw mut info).cast(),
-                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                JobObjectBasicProcessIdList,
+                list.as_mut_ptr().cast(),
+                size_of_val(list.as_slice()) as u32,
                 None,
-            )?;
+            );
         }
-        Ok(info.ActiveProcesses)
+        list[1..].iter().take_while(|pid| **pid != 0).map(|pid| *pid as u32).collect()
     }
 }
 
@@ -222,11 +251,20 @@ fn follow(child: &std::process::Child) -> Result<Job> {
 }
 
 /// Starts the program through the normal Windows administrator prompt. A process with more
-/// rights than ours cannot join our job, so only the program itself is waited for.
-fn execute_elevated(program: &Path, args: &[OsString], folder: Option<&Path>, control: &Control) -> Result<Outcome> {
+/// rights than ours cannot join our job, so its children are found by their parent instead. One whose
+/// parent is gone before we look is missed.
+fn execute_elevated(
+    program: &Path,
+    args: &[OsString],
+    request: &Request,
+    control: &Control,
+    on_phase: &mut impl FnMut(Phase),
+) -> Result<Outcome> {
     let file = wide(program.as_os_str());
     let params = wide(&join_args(args));
-    let folder = folder.map(|f| wide(f.as_os_str()));
+    let folder = request.folder.as_ref().map(|f| wide(f.as_os_str()));
+    let mut watcher = Watcher::new();
+    let already_running: HashSet<u32> = processes().iter().map(|p| p.pid).collect();
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,
@@ -246,18 +284,32 @@ fn execute_elevated(program: &Path, args: &[OsString], folder: Option<&Path>, co
         return Err(e).with_context(|| format!("Cannot start {} as administrator", program.display()));
     }
     let process = Owned(info.hProcess);
-    loop {
-        // SAFETY: `process` is a live handle owned above.
-        if unsafe { WaitForSingleObject(process.0, POLL.as_millis() as u32) } == WAIT_OBJECT_0 {
+    // SAFETY: `process` is a live handle owned above, here and in the closure below.
+    let mut family = HashSet::from([unsafe { GetProcessId(process.0) }]);
+    let mut exit_code = None;
+    let stopped_early = wait(request, control, on_phase, |exited| {
+        if !*exited && unsafe { WaitForSingleObject(process.0, 0) } == WAIT_OBJECT_0 {
             let mut code = 0;
-            // SAFETY: as above, and `code` is live.
-            let exit_code = unsafe { GetExitCodeProcess(process.0, &mut code) }.ok().map(|()| code as i32);
-            return Ok(Outcome { exit_code, children_followed: false, stopped_early: false });
+            exit_code = unsafe { GetExitCodeProcess(process.0, &mut code) }.ok().map(|()| code as i32);
+            *exited = true;
         }
-        if control.finished() {
-            return Ok(Outcome { exit_code: None, children_followed: false, stopped_early: true });
+        let now = processes();
+        loop {
+            let known = family.len();
+            for p in &now {
+                if family.contains(&p.parent) && !already_running.contains(&p.pid) {
+                    family.insert(p.pid);
+                }
+            }
+            if family.len() == known {
+                break;
+            }
         }
-    }
+        let alive: HashSet<u32> = now.iter().map(|p| p.pid).filter(|pid| family.contains(pid)).collect();
+        watcher.look(&alive);
+        Ok(!alive.is_empty())
+    })?;
+    Ok(Outcome { activity: watcher.finish(), exit_code, children_followed: false, stopped_early })
 }
 
 fn wide(text: &OsStr) -> Vec<u16> {

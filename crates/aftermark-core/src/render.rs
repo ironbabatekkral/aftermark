@@ -1,12 +1,13 @@
 //! Lays a receipt out as lines, and draws those lines as a PNG.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use anyhow::{Context, Result};
 use image::{Rgba, RgbaImage};
 
+use crate::risk::{self, Level};
 use crate::system::SystemKind;
 use crate::{Change, FileKind, Receipt};
 
@@ -71,13 +72,27 @@ pub fn lines(receipt: &Receipt) -> Vec<Line> {
             push(Style::Rule, "", "");
             ruled = true;
         }
-        let flagged = matches!(kind, SystemKind::Startup | SystemKind::Service | SystemKind::Driver | SystemKind::Task);
+        let flagged = !matches!(kind, SystemKind::Program | SystemKind::Path | SystemKind::Variable);
         push(if flagged { Style::Flag } else { Style::Body }, kind.label(), &changes.len().to_string());
         for s in changes.iter().take(5) {
             push(Style::Detail, &format!("  {} {}", mark(s.change), tilde(&s.name)), "");
         }
         if changes.len() > 5 {
             push(Style::Detail, &format!("    and {} more", changes.len() - 5), "");
+        }
+    }
+
+    if let Some(activity) = &receipt.activity {
+        let targets: BTreeSet<_> = activity.connections.iter().map(|c| c.target()).collect();
+        if !targets.is_empty() {
+            push(Style::Rule, "", "");
+            push(Style::Body, "Connected to", &targets.len().to_string());
+            for target in targets.iter().take(5) {
+                push(Style::Detail, &format!("  {target}"), "");
+            }
+            if targets.len() > 5 {
+                push(Style::Detail, &format!("    and {} more", targets.len() - 5), "");
+            }
         }
     }
 
@@ -90,6 +105,24 @@ pub fn lines(receipt: &Receipt) -> Vec<Line> {
         }
     }
 
+    // Older receipts were never checked, so they stay silent instead of looking clean.
+    if receipt.activity.is_some() {
+        push(Style::Rule, "", "");
+        let worth: Vec<_> = risk::findings(receipt).into_iter().filter(|f| f.level != Level::Info).collect();
+        if worth.is_empty() {
+            push(Style::Body, "No known warning signs", "");
+        } else {
+            push(Style::Flag, "Worth a look", &worth.len().to_string());
+            for f in &worth {
+                push(
+                    Style::Detail,
+                    &format!("  {} {}", if f.level == Level::Warning { '!' } else { '-' }, f.title),
+                    "",
+                );
+            }
+        }
+    }
+
     push(Style::Rule, "", "");
     let exit = receipt.exit_code.map_or("still running".into(), |c| format!("exit code {c}"));
     push(Style::Body, &format!("Ran for {}", duration(receipt.duration_ms)), &exit);
@@ -97,7 +130,7 @@ pub fn lines(receipt: &Receipt) -> Vec<Line> {
         push(Style::Detail, "Taken before every process had exited.", "");
     }
     if !receipt.children_followed {
-        push(Style::Detail, "Ran as admin: child processes unseen.", "");
+        push(Style::Detail, "Ran as admin: some activity may be missed.", "");
     }
     if receipt.unreadable_folders > 0 {
         push(Style::Detail, &format!("{} folders could not be read.", receipt.unreadable_folders), "");

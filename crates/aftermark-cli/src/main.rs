@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use aftermark_core::places::{Places, same};
 use aftermark_core::runner::{self, Control, Phase, Request};
-use aftermark_core::{render, store, undo};
+use aftermark_core::{render, risk, store, undo};
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 
@@ -56,6 +56,13 @@ enum Cmd {
         /// Save the receipt as an image
         #[arg(long, value_name = "FILE")]
         png: Option<PathBuf>,
+    },
+    /// Explain what is worth a second look, and list every connection
+    Risks {
+        id: u32,
+        /// Ask DNS who unnamed addresses belong to. This goes online
+        #[arg(long)]
+        lookup: bool,
     },
     /// Move the files a run added into quarantine. Shows a preview unless --yes is given
     Undo {
@@ -133,6 +140,14 @@ fn dispatch(command: Cmd) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::Risks { id, lookup } => {
+            let mut receipt = store::load(id)?;
+            if lookup && receipt.activity.as_mut().is_some_and(|a| a.look_up_names() > 0) {
+                store::update(&receipt)?;
+            }
+            print_risks(&receipt);
+            Ok(ExitCode::SUCCESS)
+        }
         Cmd::Undo { id, yes, all, force } => preview_or_undo(id, yes, all, force),
         Cmd::Restore { id } => {
             let report = undo::restore(id)?;
@@ -202,11 +217,39 @@ fn run(
     }
     let id = receipt.id;
     eprintln!("Every file: aftermark show {id} --all");
+    eprintln!("Risks:      aftermark risks {id}");
     eprintln!("Undo:       aftermark undo {id}");
     Ok(match receipt.exit_code {
         Some(0) | None => ExitCode::SUCCESS,
         Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
     })
+}
+
+fn print_risks(receipt: &aftermark_core::Receipt) {
+    let Some(activity) = &receipt.activity else {
+        println!("This receipt was made before version 0.2, so risks and connections were not recorded.");
+        return;
+    };
+    let findings = risk::findings(receipt);
+    if findings.iter().all(|f| f.level == risk::Level::Info) {
+        println!("{}\n", risk::NO_FINDINGS);
+    }
+    for f in findings {
+        println!("{}: {}", f.level.label(), f.title);
+        println!("  {}", f.why);
+        for item in &f.items {
+            println!("    {item}");
+        }
+        println!();
+    }
+    println!("Connections: {}", activity.connections.len());
+    for c in &activity.connections {
+        println!("  {} -> {} ({})", c.process, c.target(), c.address);
+    }
+    if activity.unnamed() > 0 {
+        println!("  {} without a name. Try: aftermark risks {} --lookup", activity.unnamed(), receipt.id);
+    }
+    println!("Processes: {}", activity.processes.join(", "));
 }
 
 fn save_png(receipt: &aftermark_core::Receipt, path: &Path) -> Result<()> {

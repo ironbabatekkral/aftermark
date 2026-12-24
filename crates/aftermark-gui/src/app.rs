@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use aftermark_core::places::Places;
 use aftermark_core::render::{self, Line};
+use aftermark_core::risk::{self, Finding, Level};
 use aftermark_core::runner::{self, Control, Phase, Request};
 use aftermark_core::store::{self, Header};
 use aftermark_core::undo::{self, Plan};
-use aftermark_core::{Change, FileKind, Receipt};
+use aftermark_core::{Change, FileChange, FileKind, Receipt};
 use anyhow::Result;
 use futures::StreamExt;
 use futures::channel::mpsc;
@@ -30,20 +31,29 @@ enum Screen {
     Receipt(Box<Opened>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Risks,
+    Network,
+    Files(Change),
+}
+
 struct Opened {
     receipt: Receipt,
     lines: Vec<Line>,
-    filter: Change,
-    /// Indexes into `receipt.files` that match the filter.
+    findings: Vec<Finding>,
+    tab: Tab,
+    /// Indexes into `receipt.files` shown on a files tab.
     rows: Vec<usize>,
     undone: bool,
     plan: Option<Plan>,
     just_printed: bool,
+    looking_up: bool,
 }
 
 enum Message {
     Phase(Phase),
-    Done(Result<Receipt>),
+    Done(Result<Box<Receipt>>),
 }
 
 pub struct Aftermark {
@@ -102,20 +112,21 @@ impl Aftermark {
     }
 
     fn show(&mut self, receipt: Receipt, just_printed: bool) {
-        let filter = [Change::Added, Change::Modified, Change::Removed]
-            .into_iter()
-            .find(|c| receipt.count(*c).0 > 0)
-            .unwrap_or(Change::Added);
         let mut opened = Opened {
             lines: render::lines(&receipt),
+            findings: risk::findings(&receipt),
             undone: undo::is_undone(receipt.id),
             receipt,
-            filter,
+            tab: Tab::Risks,
             rows: Vec::new(),
             plan: None,
             just_printed,
+            looking_up: false,
         };
-        opened.apply_filter(filter);
+        // Older receipts have no risks or connections to show.
+        if opened.receipt.activity.is_none() {
+            opened.show_tab(Tab::Files(Change::Added));
+        }
         self.notice = None;
         self.files_scroll = UniformListScrollHandle::new();
         self.paper_scroll = ScrollHandle::new();
@@ -182,7 +193,7 @@ impl Aftermark {
             let result = runner::run(&request, &control, |phase| {
                 let _ = messages.unbounded_send(Message::Phase(phase));
             });
-            let _ = messages.unbounded_send(Message::Done(result));
+            let _ = messages.unbounded_send(Message::Done(result.map(Box::new)));
         });
         cx.spawn(async move |this, cx| {
             while let Some(message) = inbox.next().await {
@@ -194,7 +205,7 @@ impl Aftermark {
                             }
                         }
                         Message::Done(Ok(receipt)) => {
-                            this.show(receipt, true);
+                            this.show(*receipt, true);
                             this.load_history();
                         }
                         Message::Done(Err(e)) => {
@@ -236,6 +247,41 @@ impl Aftermark {
                     Err(e) => this.notice = Some(format!("{e:#}").into()),
                 }
                 cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn look_up_names(&mut self, cx: &mut Context<Self>) {
+        let Some(opened) = self.opened() else { return };
+        if opened.looking_up {
+            return;
+        }
+        opened.looking_up = true;
+        let mut receipt = opened.receipt.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (receipt, found, saved) = cx
+                .background_spawn(async move {
+                    let found = receipt.activity.as_mut().map_or(0, |a| a.look_up_names());
+                    let saved = if found > 0 { store::update(&receipt) } else { Ok(()) };
+                    (receipt, found, saved)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                // The user may have opened another receipt meanwhile.
+                if let Some(opened) = this.opened().filter(|o| o.receipt.id == receipt.id) {
+                    opened.lines = render::lines(&receipt);
+                    opened.findings = risk::findings(&receipt);
+                    opened.receipt = receipt;
+                    opened.looking_up = false;
+                    this.notice = Some(match saved {
+                        Ok(()) => format!("Found {found} names. Some addresses have none registered.").into(),
+                        Err(e) => format!("{e:#}").into(),
+                    });
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -431,50 +477,62 @@ impl Aftermark {
                     .pb(px(24.))
                     .child(strip),
             )
-            .child(self.files_panel(opened, cx))
+            .child(self.details_panel(opened, cx))
     }
 
-    fn files_panel(&self, opened: &Opened, cx: &mut Context<Self>) -> Div {
-        let filters = [("New", Change::Added), ("Changed", Change::Modified), ("Removed", Change::Removed)];
-        let tabs = filters.into_iter().enumerate().map(|(n, (label, change))| {
-            let (count, _) = opened.receipt.count(change);
-            let active = opened.filter == change;
-            div()
-                .id(("filter", n))
-                .role(Role::Tab)
-                .aria_label(format!("{label} files, {count}"))
-                .tab_index(0)
-                .px(px(10.))
-                .py(px(6.))
-                .border_b_2()
-                .border_color(if active { rgb(PAPER) } else { rgb(COUNTER) })
-                .text_color(rgb(if active { TEXT } else { TEXT_SOFT }))
-                .cursor_pointer()
-                .hover(|s| s.text_color(rgb(TEXT)))
-                .focus_visible(|s| s.border_color(rgb(FOCUS)))
-                .child(format!("{label} {count}"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.files_scroll = UniformListScrollHandle::new();
-                    if let Some(opened) = this.opened() {
-                        opened.apply_filter(change);
-                    }
-                    cx.notify();
-                }))
-        });
+    fn details_panel(&self, opened: &Opened, cx: &mut Context<Self>) -> Div {
+        let count = |change| opened.receipt.count(change).0;
+        let worth = opened.findings.iter().filter(|f| f.level != Level::Info).count();
+        let connections = opened.receipt.activity.as_ref().map_or(0, |a| a.connections.len());
+        let tabs = [
+            ("Risks", worth, Tab::Risks),
+            ("Network", connections, Tab::Network),
+            ("New", count(Change::Added), Tab::Files(Change::Added)),
+            ("Changed", count(Change::Modified), Tab::Files(Change::Modified)),
+            ("Removed", count(Change::Removed), Tab::Files(Change::Removed)),
+        ];
+        let tabs: Vec<_> = tabs
+            .into_iter()
+            .enumerate()
+            .map(|(n, (label, count, tab))| {
+                let active = opened.tab == tab;
+                div()
+                    .id(("tab", n))
+                    .role(Role::Tab)
+                    .aria_label(format!("{label}, {count}"))
+                    .tab_index(0)
+                    .px(px(10.))
+                    .py(px(6.))
+                    .border_b_2()
+                    .border_color(if active { rgb(PAPER) } else { rgb(COUNTER) })
+                    .text_color(rgb(if active { TEXT } else { TEXT_SOFT }))
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(rgb(TEXT)))
+                    .focus_visible(|s| s.border_color(rgb(FOCUS)))
+                    .child(format!("{label} {count}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.files_scroll = UniformListScrollHandle::new();
+                        if let Some(opened) = this.opened() {
+                            opened.show_tab(tab);
+                        }
+                        cx.notify();
+                    }))
+            })
+            .collect();
 
-        let list = if opened.rows.is_empty() {
-            let what = match opened.filter {
+        let body = match opened.tab {
+            Tab::Risks => risks_list(opened),
+            Tab::Network => network_list(opened, cx),
+            Tab::Files(change) if opened.rows.is_empty() => empty(match change {
                 Change::Added => "No new files in the watched folders.",
                 Change::Modified => "No existing files were changed.",
                 Change::Removed => "No files were removed.",
-            };
-            div().flex_1().p(px(10.)).text_color(rgb(TEXT_SOFT)).child(what).into_any_element()
-        } else {
-            uniform_list("files", opened.rows.len(), cx.processor(Self::file_rows))
+            }),
+            Tab::Files(_) => uniform_list("files", opened.rows.len(), cx.processor(Self::file_rows))
                 .track_scroll(&self.files_scroll)
                 .flex_1()
                 .min_h_0()
-                .into_any_element()
+                .into_any_element(),
         };
 
         div()
@@ -487,8 +545,8 @@ impl Aftermark {
             .pt(px(16.))
             .pr(px(20.))
             .pb(px(16.))
-            .child(div().flex().children(tabs))
-            .child(list)
+            .child(div().flex().flex_wrap().children(tabs))
+            .child(body)
             .child(self.actions(opened, cx))
     }
 
@@ -604,17 +662,115 @@ fn undo_preview(plan: &Plan, row: Div, cx: &mut Context<Aftermark>) -> Div {
 }
 
 impl Opened {
-    fn apply_filter(&mut self, change: Change) {
-        self.filter = change;
-        self.rows = self
-            .receipt
-            .files
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.change == change && f.kind == FileKind::File)
-            .map(|(n, _)| n)
-            .collect();
+    fn show_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.rows = match tab {
+            Tab::Files(change) => {
+                let matches = |(_, f): &(usize, &FileChange)| f.change == change && f.kind == FileKind::File;
+                self.receipt.files.iter().enumerate().filter(matches).map(|(n, _)| n).collect()
+            }
+            _ => Vec::new(),
+        };
     }
+}
+
+fn empty(text: &'static str) -> AnyElement {
+    div().flex_1().p(px(10.)).text_color(rgb(TEXT_SOFT)).child(text).into_any_element()
+}
+
+const NOT_RECORDED: &str = "This receipt was made before version 0.2, so this was not recorded.";
+
+fn risks_list(opened: &Opened) -> AnyElement {
+    const SHOWN: usize = 6;
+    if opened.receipt.activity.is_none() {
+        return empty(NOT_RECORDED);
+    }
+    let clean = opened.findings.iter().all(|f| f.level == Level::Info);
+    let findings = opened.findings.iter().map(|f| {
+        let (fill, text) = match f.level {
+            Level::Warning => (RED, 0xffffff),
+            Level::Caution => (FOCUS, INK),
+            Level::Info => (RAISED, TEXT),
+        };
+        let more = f.items.len().saturating_sub(SHOWN);
+        div()
+            .flex()
+            .gap(px(12.))
+            .child(
+                div().flex_none().w(px(68.)).child(
+                    div()
+                        .rounded(px(3.))
+                        .bg(rgb(fill))
+                        .text_color(rgb(text))
+                        .text_size(px(12.))
+                        .flex()
+                        .justify_center()
+                        .child(f.level.label()),
+                ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(f.title))
+                    .child(div().text_color(rgb(TEXT_SOFT)).child(f.why))
+                    .children(f.items.iter().take(SHOWN).map(|item| {
+                        div().overflow_hidden().whitespace_nowrap().text_ellipsis_middle().child(render::tilde(item))
+                    }))
+                    .when(more > 0, |d| d.child(div().text_color(rgb(TEXT_SOFT)).child(format!("and {more} more")))),
+            )
+    });
+    div()
+        .id("risks")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .p(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(18.))
+        .when(clean, |d| d.child(risk::NO_FINDINGS))
+        .children(findings)
+        .into_any_element()
+}
+
+fn network_list(opened: &Opened, cx: &mut Context<Aftermark>) -> AnyElement {
+    let Some(activity) = &opened.receipt.activity else { return empty(NOT_RECORDED) };
+    if activity.connections.is_empty() {
+        return empty("No connections were seen. Very short ones can be missed.");
+    }
+    let rows = activity.connections.iter().map(|c| {
+        div()
+            .flex_none()
+            .child(div().truncate().child(c.target()))
+            .child(div().truncate().text_color(rgb(TEXT_SOFT)).child(format!("{} by {}", c.address, c.process)))
+    });
+    div()
+        .id("network")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .p(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .children(rows)
+        .when(activity.unnamed() > 0, |d| {
+            let label = if opened.looking_up { "Looking up names" } else { "Look up names" };
+            d.child(
+                div()
+                    .pt(px(8.))
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(div().text_color(rgb(TEXT_SOFT)).child(
+                        "Run Aftermark as administrator to record site names. Or ask DNS who these addresses belong to, which goes online.",
+                    ))
+                    .child(button("lookup", label, false).on_click(cx.listener(|this, _, _, cx| this.look_up_names(cx)))),
+            )
+        })
+        .into_any_element()
 }
 
 fn heading(text: &str) -> Div {
