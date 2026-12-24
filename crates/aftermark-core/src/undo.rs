@@ -40,6 +40,9 @@ struct Manifest {
 /// which another program may have written.
 pub fn plan(receipt: &Receipt, all: bool) -> Plan {
     let mut plan = Plan::default();
+    if receipt.sandboxed {
+        return plan;
+    }
     for f in receipt.files.iter().filter(|f| f.change == Change::Added) {
         match f.kind {
             FileKind::Folder => plan.folders.push(f.path.clone()),

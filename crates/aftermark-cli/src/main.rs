@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use aftermark_core::places::{Places, same};
 use aftermark_core::runner::{self, Control, Phase, Request};
-use aftermark_core::{render, risk, store, undo};
+use aftermark_core::{Receipt, render, risk, sandbox, store, undo};
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 
@@ -21,7 +21,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Run a program and print its receipt. The program runs for real; this is not a sandbox
+    /// Run a program and print its receipt. Without --sandbox the program runs for real, on this PC
     Run {
         /// Also look at this folder (repeatable)
         #[arg(long, value_name = "FOLDER")]
@@ -29,6 +29,15 @@ enum Cmd {
         /// Look at this folder only, instead of the usual install locations (repeatable)
         #[arg(long, value_name = "FOLDER", conflicts_with = "watch")]
         only: Vec<PathBuf>,
+        /// Run it in a sandbox that cannot reach your files and is deleted afterwards
+        #[arg(long, conflicts_with_all = ["watch", "only"])]
+        sandbox: bool,
+        /// Keep the sandbox offline
+        #[arg(long, requires = "sandbox")]
+        no_network: bool,
+        /// Copy this folder into the sandbox and start there
+        #[arg(long, requires = "sandbox", value_name = "FOLDER")]
+        bring: Option<PathBuf>,
         /// Name shown on the receipt
         #[arg(long)]
         title: Option<String>,
@@ -93,7 +102,10 @@ fn main() -> ExitCode {
 
 fn dispatch(command: Cmd) -> Result<ExitCode> {
     match command {
-        Cmd::Run { watch, only, title, png, wait, program } => {
+        Cmd::Run { sandbox: true, no_network, bring, title, png, wait, program, .. } => {
+            run_in_sandbox(!no_network, bring, title, png.as_deref(), wait, program)
+        }
+        Cmd::Run { watch, only, title, png, wait, program, .. } => {
             let places = if only.is_empty() {
                 let mut named = watch;
                 named.extend(project_folder());
@@ -175,6 +187,22 @@ fn run(
     wait: u64,
     mut program: Vec<OsString>,
 ) -> Result<ExitCode> {
+    let (control, running) = stop_on_ctrl_c()?;
+    let args = program.split_off(1);
+    let request = Request {
+        program: program.remove(0),
+        args,
+        title,
+        folder: None,
+        places,
+        child_grace: Some(Duration::from_secs(wait)),
+    };
+    let receipt = runner::run(&request, &control, |phase| report_phase(phase, &running, wait))?;
+
+    finish_run(&receipt, png)
+}
+
+fn stop_on_ctrl_c() -> Result<(Control, Arc<AtomicBool>)> {
     let control = Control::default();
     let running = Arc::new(AtomicBool::new(false));
     {
@@ -188,44 +216,62 @@ fn run(
             }
         })?;
     }
+    Ok((control, running))
+}
 
+fn run_in_sandbox(
+    network: bool,
+    bring: Option<PathBuf>,
+    title: Option<String>,
+    png: Option<&Path>,
+    wait: u64,
+    mut program: Vec<OsString>,
+) -> Result<ExitCode> {
+    let (control, running) = stop_on_ctrl_c()?;
     let args = program.split_off(1);
-    let request = Request {
+    let request = sandbox::Request {
         program: program.remove(0),
         args,
         title,
-        folder: None,
-        places,
+        network,
+        bring,
         child_grace: Some(Duration::from_secs(wait)),
     };
-    let receipt = runner::run(&request, &control, |phase| {
-        running.store(matches!(phase, Phase::Running | Phase::WaitingForChildren), Ordering::SeqCst);
-        match phase {
-            Phase::LookingBefore => eprintln!("aftermark: looking at {} places", request.places.roots.len()),
-            Phase::Running => {}
-            Phase::WaitingForChildren => {
-                eprintln!("aftermark: waiting up to {wait} s for processes it left running (Ctrl+C to stop waiting)");
-            }
-            Phase::LookingAfter => eprintln!("aftermark: looking again"),
-        }
-    })?;
+    let receipt = sandbox::run(&request, &control, |phase| report_phase(phase, &running, wait))?;
+    finish_run(&receipt, png)
+}
 
+fn report_phase(phase: Phase, running: &AtomicBool, wait: u64) {
+    running.store(matches!(phase, Phase::Running | Phase::WaitingForChildren), Ordering::SeqCst);
+    match phase {
+        Phase::LookingBefore => eprintln!("aftermark: looking at the starting state"),
+        Phase::Running => {}
+        Phase::WaitingForChildren => {
+            eprintln!("aftermark: waiting up to {wait} s for processes it left running (Ctrl+C to stop waiting)");
+        }
+        Phase::LookingAfter => eprintln!("aftermark: looking again"),
+    }
+}
+
+fn finish_run(receipt: &Receipt, png: Option<&Path>) -> Result<ExitCode> {
     // Standard output belongs to the program.
-    eprintln!("\n{}", render::text(&receipt));
+    eprintln!("\n{}", render::text(receipt));
     if let Some(path) = png {
-        save_png(&receipt, path)?;
+        save_png(receipt, path)?;
     }
     let id = receipt.id;
     eprintln!("Every file: aftermark show {id} --all");
     eprintln!("Risks:      aftermark risks {id}");
-    eprintln!("Undo:       aftermark undo {id}");
+    if !receipt.sandboxed {
+        eprintln!("Undo:       aftermark undo {id}");
+    }
     Ok(match receipt.exit_code {
         Some(0) | None => ExitCode::SUCCESS,
         Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
     })
 }
 
-fn print_risks(receipt: &aftermark_core::Receipt) {
+fn print_risks(receipt: &Receipt) {
     let Some(activity) = &receipt.activity else {
         println!("This receipt was made before version 0.2, so risks and connections were not recorded.");
         return;
@@ -252,7 +298,7 @@ fn print_risks(receipt: &aftermark_core::Receipt) {
     println!("Processes: {}", activity.processes.join(", "));
 }
 
-fn save_png(receipt: &aftermark_core::Receipt, path: &Path) -> Result<()> {
+fn save_png(receipt: &Receipt, path: &Path) -> Result<()> {
     render::png(receipt, path)?;
     eprintln!("Saved {}", path.display());
     Ok(())
@@ -260,10 +306,14 @@ fn save_png(receipt: &aftermark_core::Receipt, path: &Path) -> Result<()> {
 
 fn preview_or_undo(id: u32, yes: bool, all: bool, force: bool) -> Result<ExitCode> {
     const SHOWN: usize = 15;
+    let receipt = store::load(id)?;
+    if receipt.sandboxed {
+        bail!("This ran in the sandbox, which is already gone, so there is nothing to undo");
+    }
     if undo::is_undone(id) {
         bail!("Receipt {id} is already undone. Put the files back with: aftermark restore {id}");
     }
-    let plan = undo::plan(&store::load(id)?, all);
+    let plan = undo::plan(&receipt, all);
 
     if !plan.installed.is_empty() {
         println!("This run installed: {}", plan.installed.join(", "));

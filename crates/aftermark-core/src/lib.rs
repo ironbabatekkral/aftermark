@@ -9,6 +9,7 @@ pub mod places;
 pub mod render;
 pub mod risk;
 pub mod runner;
+pub mod sandbox;
 pub mod scan;
 pub mod signature;
 pub mod store;
@@ -70,6 +71,9 @@ pub struct Receipt {
     /// Paths of executables without a valid signature.
     #[serde(default)]
     pub unsigned: Vec<String>,
+    /// Made in the sandbox, whose files are gone, so there is nothing to undo or open.
+    #[serde(default)]
+    pub sandboxed: bool,
 }
 
 impl Receipt {

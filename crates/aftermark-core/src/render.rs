@@ -126,6 +126,9 @@ pub fn lines(receipt: &Receipt) -> Vec<Line> {
     push(Style::Rule, "", "");
     let exit = receipt.exit_code.map_or("still running".into(), |c| format!("exit code {c}"));
     push(Style::Body, &format!("Ran for {}", duration(receipt.duration_ms)), &exit);
+    if receipt.sandboxed {
+        push(Style::Detail, "Ran in the sandbox, which is now gone.", "");
+    }
     if receipt.stopped_early {
         push(Style::Detail, "Taken before every process had exited.", "");
     }
@@ -135,7 +138,9 @@ pub fn lines(receipt: &Receipt) -> Vec<Line> {
     if receipt.unreadable_folders > 0 {
         push(Style::Detail, &format!("{} folders could not be read.", receipt.unreadable_folders), "");
     }
-    push(Style::Detail, "Other running apps may appear here too.", "");
+    if !receipt.sandboxed {
+        push(Style::Detail, "Other running apps may appear here too.", "");
+    }
     out
 }
 

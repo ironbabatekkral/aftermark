@@ -184,6 +184,7 @@ mod tests {
             files: Vec::new(),
             activity: Some(Activity { connections: ports.iter().map(connection).collect(), ..Default::default() }),
             unsigned: Vec::new(),
+            sandboxed: false,
         }
     }
 

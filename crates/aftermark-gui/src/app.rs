@@ -6,6 +6,7 @@ use aftermark_core::places::Places;
 use aftermark_core::render::{self, Line};
 use aftermark_core::risk::{self, Finding, Level};
 use aftermark_core::runner::{self, Control, Phase, Request};
+use aftermark_core::sandbox;
 use aftermark_core::store::{self, Header};
 use aftermark_core::undo::{self, Plan};
 use aftermark_core::{Change, FileChange, FileKind, Receipt};
@@ -164,7 +165,7 @@ impl Aftermark {
         cx.notify();
     }
 
-    fn start(&mut self, program: PathBuf, cx: &mut Context<Self>) {
+    fn start(&mut self, program: PathBuf, in_sandbox: bool, cx: &mut Context<Self>) {
         let places = match Places::standard(&[]) {
             Ok(places) => places,
             Err(e) => {
@@ -190,9 +191,14 @@ impl Aftermark {
                 child_grace: None,
             };
             // Sending only fails when the window is gone.
-            let result = runner::run(&request, &control, |phase| {
+            let on_phase = |phase| {
                 let _ = messages.unbounded_send(Message::Phase(phase));
-            });
+            };
+            let result = if in_sandbox {
+                run_in_sandbox(request, &control, on_phase)
+            } else {
+                runner::run(&request, &control, on_phase)
+            };
             let _ = messages.unbounded_send(Message::Done(result.map(Box::new)));
         });
         cx.spawn(async move |this, cx| {
@@ -398,17 +404,20 @@ impl Aftermark {
     }
 
     fn confirm_screen(&self, program: &Path, cx: &mut Context<Self>) -> Div {
-        let path = program.to_path_buf();
+        let (path, sandbox_path) = (program.to_path_buf(), program.to_path_buf());
         self.message([
             heading(&format!("Run {}?", file_name(program))).into_any_element(),
             div().text_color(rgb(INK_SOFT)).child(program.display().to_string()).into_any_element(),
             div()
-                .child("It runs for real, with the same access as when you open it yourself. Close other apps first for a cleaner receipt.")
+                .child("Run it on this PC, with the same access as when you open it yourself. Or run it in a sandbox: it can go online, but cannot reach your files, and what it writes is deleted. Most installers need the first.")
                 .into_any_element(),
             div()
                 .flex()
                 .gap(px(8.))
-                .child(button("run", "Run it", false).on_click(cx.listener(move |this, _, _, cx| this.start(path.clone(), cx))))
+                .child(button("run", "Run it", false).on_click(cx.listener(move |this, _, _, cx| this.start(path.clone(), false, cx))))
+                .child(button("run-sandbox", "Run in sandbox", false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.start(sandbox_path.clone(), true, cx);
+                })))
                 .child(button("cancel", "Cancel", true).border_color(rgb(INK_SOFT)).on_click(cx.listener(|this, _, _, cx| {
                     this.screen = Screen::Start;
                     cx.notify();
@@ -420,7 +429,10 @@ impl Aftermark {
     fn running_screen(&self, title: &str, phase: Phase, control: &Control) -> Div {
         let (now, hint) = match phase {
             Phase::LookingBefore => ("Looking at your PC", "The program starts when this is done."),
-            Phase::Running => ("Running", "Go through the program as usual. The receipt prints when it closes."),
+            Phase::Running => (
+                "Running",
+                "Go through the program as usual. The receipt prints when it closes, or when you finish here.",
+            ),
             Phase::WaitingForChildren => (
                 "Still running in the background",
                 "The program closed but left something open. Finish now if you are done with it.",
@@ -558,7 +570,8 @@ impl Aftermark {
             .map(|(&index, n)| {
                 let file = &opened.receipt.files[index];
                 let bytes = if file.change == Change::Removed { file.old_size } else { file.size };
-                let path = file.path.clone();
+                // Files from the sandbox are already gone.
+                let path = (!opened.receipt.sandboxed).then(|| file.path.clone());
                 div()
                     .id(("file", n))
                     .w_full()
@@ -568,8 +581,6 @@ impl Aftermark {
                     .items_center()
                     .gap(px(12.))
                     .rounded(px(3.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(RAISED)))
                     .child(
                         div()
                             .flex_1()
@@ -580,7 +591,11 @@ impl Aftermark {
                             .child(render::tilde(&file.path)),
                     )
                     .child(div().flex_none().text_color(rgb(TEXT_SOFT)).child(render::size(bytes)))
-                    .on_click(move |_, _, cx| cx.reveal_path(Path::new(&path)))
+                    .when_some(path, |row, path| {
+                        row.cursor_pointer()
+                            .hover(|s| s.bg(rgb(RAISED)))
+                            .on_click(move |_, _, cx| cx.reveal_path(Path::new(&path)))
+                    })
                     .into_any_element()
             })
             .collect()
@@ -598,7 +613,7 @@ impl Aftermark {
                     button("restore", "Put files back", false).on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
                 )
             })
-            .when(!opened.undone && has_new > 0, |row| {
+            .when(!opened.undone && !opened.receipt.sandboxed && has_new > 0, |row| {
                 row.child(button("undo", "Undo new files", false).on_click(cx.listener(|this, _, _, cx| {
                     this.notice = None;
                     if let Some(opened) = this.opened() {
@@ -771,6 +786,12 @@ fn network_list(opened: &Opened, cx: &mut Context<Aftermark>) -> AnyElement {
             )
         })
         .into_any_element()
+}
+
+fn run_in_sandbox(request: Request, control: &Control, on_phase: impl FnMut(Phase)) -> Result<Receipt> {
+    let Request { program, args, title, .. } = request;
+    let request = sandbox::Request { program, args, title, network: true, bring: None, child_grace: None };
+    sandbox::run(&request, control, on_phase)
 }
 
 fn heading(text: &str) -> Div {

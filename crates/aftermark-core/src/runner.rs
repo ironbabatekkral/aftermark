@@ -109,6 +109,7 @@ pub fn run(request: &Request, control: &Control, mut on_phase: impl FnMut(Phase)
         unsigned: signature::unsigned(&checked, &files),
         files,
         activity: Some(outcome.activity),
+        sandboxed: false,
     };
     store::save_new(&mut receipt)?;
     Ok(receipt)
@@ -156,7 +157,7 @@ fn execute(
     };
 
     let mut exit_code = None;
-    let stopped_early = wait(request, control, on_phase, |exited| {
+    let stopped_early = wait(request.child_grace, control, on_phase, |exited| {
         if !*exited && let Some(status) = child.try_wait()? {
             exit_code = status.code();
             *exited = true;
@@ -170,8 +171,8 @@ fn execute(
 
 /// Polls until the program and its children are gone. `check` updates whether the program has
 /// exited and returns whether any of its processes are alive. Returns true if it gave up waiting.
-fn wait(
-    request: &Request,
+pub(crate) fn wait(
+    child_grace: Option<Duration>,
     control: &Control,
     on_phase: &mut impl FnMut(Phase),
     mut check: impl FnMut(&mut bool) -> Result<bool>,
@@ -189,7 +190,7 @@ fn wait(
                 on_phase(Phase::WaitingForChildren);
             }
         }
-        let grace_over = matches!((exited_at, request.child_grace), (Some(at), Some(grace)) if at.elapsed() >= grace);
+        let grace_over = matches!((exited_at, child_grace), (Some(at), Some(grace)) if at.elapsed() >= grace);
         if control.finished() || grace_over {
             return Ok(true);
         }
@@ -197,7 +198,7 @@ fn wait(
     }
 }
 
-struct Owned(HANDLE);
+pub(crate) struct Owned(pub HANDLE);
 
 impl Drop for Owned {
     fn drop(&mut self) {
@@ -208,10 +209,19 @@ impl Drop for Owned {
     }
 }
 
-struct Job(Owned);
+pub(crate) struct Job(Owned);
 
 impl Job {
-    fn pids(&self) -> HashSet<u32> {
+    pub fn new() -> Result<Self> {
+        // SAFETY: the new handle is guarded at once.
+        Ok(Self(Owned(unsafe { CreateJobObjectW(None, PCWSTR::null())? })))
+    }
+
+    pub fn handle(&self) -> HANDLE {
+        self.0.0
+    }
+
+    pub fn pids(&self) -> HashSet<u32> {
         const MOST: usize = 4096;
         // JOBOBJECT_BASIC_PROCESS_ID_LIST: two u32 counts, then the ids.
         let mut list = vec![0usize; 1 + MOST];
@@ -240,7 +250,7 @@ fn follow(child: &std::process::Child) -> Result<Job> {
     let process = child.as_raw_handle();
     // SAFETY: `process` stays valid while `child` is borrowed; the job handle is guarded.
     unsafe {
-        let job = Job(Owned(CreateJobObjectW(None, PCWSTR::null())?));
+        let job = Job::new()?;
         AssignProcessToJobObject(job.0.0, HANDLE(process))?;
         let status = NtResumeProcess(process);
         if status < 0 {
@@ -287,7 +297,7 @@ fn execute_elevated(
     // SAFETY: `process` is a live handle owned above, here and in the closure below.
     let mut family = HashSet::from([unsafe { GetProcessId(process.0) }]);
     let mut exit_code = None;
-    let stopped_early = wait(request, control, on_phase, |exited| {
+    let stopped_early = wait(request.child_grace, control, on_phase, |exited| {
         if !*exited && unsafe { WaitForSingleObject(process.0, 0) } == WAIT_OBJECT_0 {
             let mut code = 0;
             exit_code = unsafe { GetExitCodeProcess(process.0, &mut code) }.ok().map(|()| code as i32);
@@ -312,12 +322,12 @@ fn execute_elevated(
     Ok(Outcome { activity: watcher.finish(), exit_code, children_followed: false, stopped_early })
 }
 
-fn wide(text: &OsStr) -> Vec<u16> {
+pub(crate) fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain([0]).collect()
 }
 
 /// Quotes arguments the way `CommandLineToArgvW` reads them back.
-fn join_args(args: &[OsString]) -> OsString {
+pub(crate) fn join_args(args: &[OsString]) -> OsString {
     let mut line = String::new();
     for arg in args {
         if !line.is_empty() {

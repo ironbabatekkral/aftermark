@@ -6,7 +6,7 @@ Get a receipt for what any program changed on your Windows PC.
 
 Aftermark looks at your PC, runs a program, looks again and prints the difference: new, changed and removed files, installed programs, startup entries, services, drivers, scheduled tasks, firewall rules, root certificates, `PATH` entries and more. It also lists the servers the program connected to and points out what deserves a second look.
 
-**It is not a sandbox.** The program runs for real, with the access you give it. Do not use Aftermark to try out malware.
+**By default the program runs for real, on your PC, with the access you give it.** Add `--sandbox` to run it in a [sandbox](#sandbox) instead.
 
 ## Download
 
@@ -46,6 +46,27 @@ Each receipt is checked against a fixed set of rules:
 **This is not an antivirus.** Honest programs trigger some of these, and a clean receipt does not prove a program is safe.
 
 For connections, Aftermark shows the process, address and port. Site names come from the Windows DNS cache, which recent Windows versions only show to administrators. Without them, `aftermark risks 1 --lookup` or **Look up names** asks DNS who an address belongs to. That often gives a hosting company's server name, or nothing. It cannot see page addresses or what was sent. Connections are sampled about 20 times a second, so very short ones can be missed. UDP is not covered, which includes HTTP/3. Several names can share one address, so treat the name as a best guess.
+
+## Sandbox
+
+```console
+aftermark run --sandbox -- tool.exe
+aftermark run --sandbox --no-network -- tool.exe
+aftermark run --sandbox --bring my-project -- node build.js
+```
+
+The desktop app has a **Run in sandbox** button. It uses an AppContainer, the isolation built into Windows for Store apps, so there is nothing to install or turn on. The program:
+
+- can write only to its own temporary folder, which is deleted afterwards
+- cannot read your files, and does not get your environment variables
+- can go online unless you use `--no-network`
+- cannot use the clipboard
+
+Only the program file is copied in. `--bring` copies a folder too and starts there.
+
+It suits portable apps, command line tools and scripts. **Most installers will not work**, because writes to Program Files or the registry fail instead of being redirected. Programs that need administrator rights and `.msi` packages are refused.
+
+It is weaker than a virtual machine: the program shares your Windows kernel and screen, and can read Windows and Program Files. For real malware, use a virtual machine.
 
 ## What undo does
 
