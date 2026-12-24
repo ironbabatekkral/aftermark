@@ -1,0 +1,31 @@
+[package]
+name = "aftermark-core"
+description = "Records what a program changed on a Windows PC"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ab_glyph = "0.2"
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "7"
+image = { version = "0.25", default-features = false, features = ["png"] }
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+which = "8"
+winreg = "0.56"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"

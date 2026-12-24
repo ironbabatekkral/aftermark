@@ -1,0 +1,14 @@
+[package]
+name = "aftermark-gui"
+description = "Desktop app for Aftermark receipts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+aftermark-core = { version = "0.1.0", path = "../aftermark-core" }
+anyhow = "1"
+futures = "0.3"
+gpui = "0.3.0"
+gpui_platform = "0.3.0"

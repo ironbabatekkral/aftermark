@@ -1,0 +1,266 @@
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use aftermark_core::places::{Places, same};
+use aftermark_core::runner::{self, Control, Phase, Request};
+use aftermark_core::{render, store, undo};
+use anyhow::{Result, bail};
+use clap::{Parser, Subcommand};
+
+/// Get a receipt for what any program changed on your PC.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run a program and print its receipt. The program runs for real; this is not a sandbox
+    Run {
+        /// Also look at this folder (repeatable)
+        #[arg(long, value_name = "FOLDER")]
+        watch: Vec<PathBuf>,
+        /// Look at this folder only, instead of the usual install locations (repeatable)
+        #[arg(long, value_name = "FOLDER", conflicts_with = "watch")]
+        only: Vec<PathBuf>,
+        /// Name shown on the receipt
+        #[arg(long)]
+        title: Option<String>,
+        /// Save the receipt as an image too
+        #[arg(long, value_name = "FILE")]
+        png: Option<PathBuf>,
+        /// Seconds to wait for processes the program leaves behind
+        #[arg(long, default_value_t = 30, value_name = "SECONDS")]
+        wait: u64,
+        /// The program and its arguments
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        program: Vec<OsString>,
+    },
+    /// List saved receipts
+    List,
+    /// Print a saved receipt
+    Show {
+        id: u32,
+        /// List every changed file
+        #[arg(long)]
+        all: bool,
+        /// Print the full record as JSON
+        #[arg(long, conflicts_with = "all")]
+        json: bool,
+        /// Save the receipt as an image
+        #[arg(long, value_name = "FILE")]
+        png: Option<PathBuf>,
+    },
+    /// Move the files a run added into quarantine. Shows a preview unless --yes is given
+    Undo {
+        id: u32,
+        /// Move the files
+        #[arg(long)]
+        yes: bool,
+        /// Include loose files in shared folders, which other programs may own
+        #[arg(long)]
+        all: bool,
+        /// Go ahead even if the program registered an uninstaller, service or driver
+        #[arg(long)]
+        force: bool,
+    },
+    /// Put quarantined files back
+    Restore { id: u32 },
+}
+
+fn main() -> ExitCode {
+    match dispatch(Cli::parse().command) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("aftermark: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn dispatch(command: Cmd) -> Result<ExitCode> {
+    match command {
+        Cmd::Run { watch, only, title, png, wait, program } => {
+            let places = if only.is_empty() {
+                let mut named = watch;
+                named.extend(project_folder());
+                Places::standard(&named)?
+            } else {
+                Places::only(&only)?
+            };
+            if let Some(missing) = places.named.iter().find(|p| !p.is_dir()) {
+                bail!("{} is not a folder", missing.display());
+            }
+            run(places, title, png.as_deref(), wait, program)
+        }
+        Cmd::List => {
+            let receipts = store::list()?;
+            if receipts.is_empty() {
+                println!("No receipts yet. Make one with: aftermark run -- <program>");
+            }
+            for r in receipts {
+                let undone = if undo::is_undone(r.id) { "  (undone)" } else { "" };
+                println!(
+                    "{:>4}  {}  {}{undone}",
+                    r.id,
+                    r.started.get(..16).unwrap_or(&r.started).replace('T', " "),
+                    r.title
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Show { id, all, json, png } => {
+            let receipt = store::load(id)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&receipt)?);
+            } else {
+                print!("{}", render::text(&receipt));
+            }
+            if all {
+                println!();
+                for f in &receipt.files {
+                    println!("{} {}", render::mark(f.change), f.path);
+                }
+            }
+            if let Some(path) = png {
+                save_png(&receipt, &path)?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Undo { id, yes, all, force } => preview_or_undo(id, yes, all, force),
+        Cmd::Restore { id } => {
+            let report = undo::restore(id)?;
+            println!("Put {} back.", render::files(report.moved));
+            Ok(print_failures(&report))
+        }
+    }
+}
+
+/// The current folder, unless it is too broad to be a project.
+fn project_folder() -> Option<PathBuf> {
+    let here = std::env::current_dir().ok()?;
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let windows = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let broad = here.parent().is_none()
+        || home.is_some_and(|h| h.ancestors().any(|a| same(a, &here)))
+        || windows.is_some_and(|w| here.ancestors().any(|a| same(a, &w)));
+    (!broad).then_some(here)
+}
+
+fn run(
+    places: Places,
+    title: Option<String>,
+    png: Option<&Path>,
+    wait: u64,
+    mut program: Vec<OsString>,
+) -> Result<ExitCode> {
+    let control = Control::default();
+    let running = Arc::new(AtomicBool::new(false));
+    {
+        // Ctrl+C reaches the program too. Stay alive so the receipt still gets printed.
+        let (control, running) = (control.clone(), running.clone());
+        ctrlc::set_handler(move || {
+            if running.swap(false, Ordering::SeqCst) {
+                control.finish();
+            } else {
+                std::process::exit(130);
+            }
+        })?;
+    }
+
+    let args = program.split_off(1);
+    let request = Request {
+        program: program.remove(0),
+        args,
+        title,
+        folder: None,
+        places,
+        child_grace: Some(Duration::from_secs(wait)),
+    };
+    let receipt = runner::run(&request, &control, |phase| {
+        running.store(matches!(phase, Phase::Running | Phase::WaitingForChildren), Ordering::SeqCst);
+        match phase {
+            Phase::LookingBefore => eprintln!("aftermark: looking at {} places", request.places.roots.len()),
+            Phase::Running => {}
+            Phase::WaitingForChildren => {
+                eprintln!("aftermark: waiting up to {wait} s for processes it left running (Ctrl+C to stop waiting)");
+            }
+            Phase::LookingAfter => eprintln!("aftermark: looking again"),
+        }
+    })?;
+
+    // Standard output belongs to the program.
+    eprintln!("\n{}", render::text(&receipt));
+    if let Some(path) = png {
+        save_png(&receipt, path)?;
+    }
+    let id = receipt.id;
+    eprintln!("Every file: aftermark show {id} --all");
+    eprintln!("Undo:       aftermark undo {id}");
+    Ok(match receipt.exit_code {
+        Some(0) | None => ExitCode::SUCCESS,
+        Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+    })
+}
+
+fn save_png(receipt: &aftermark_core::Receipt, path: &Path) -> Result<()> {
+    render::png(receipt, path)?;
+    eprintln!("Saved {}", path.display());
+    Ok(())
+}
+
+fn preview_or_undo(id: u32, yes: bool, all: bool, force: bool) -> Result<ExitCode> {
+    const SHOWN: usize = 15;
+    if undo::is_undone(id) {
+        bail!("Receipt {id} is already undone. Put the files back with: aftermark restore {id}");
+    }
+    let plan = undo::plan(&store::load(id)?, all);
+
+    if !plan.installed.is_empty() {
+        println!("This run installed: {}", plan.installed.join(", "));
+        println!("Use its own uninstaller first. Moving its files would leave broken entries behind.\n");
+        if yes && !force {
+            bail!("Nothing was moved. Add --force to go ahead anyway");
+        }
+    }
+    if yes {
+        let report = undo::apply(id, &plan)?;
+        println!("Moved {} to quarantine. To put back: aftermark restore {id}", render::files(report.moved));
+        return Ok(print_failures(&report));
+    }
+
+    println!("Would move {} ({}) to quarantine:", render::files(plan.files.len()), render::size(plan.bytes));
+    for path in plan.files.iter().take(SHOWN) {
+        println!("  {path}");
+    }
+    if plan.files.len() > SHOWN {
+        println!("  and {} more", plan.files.len() - SHOWN);
+    }
+    if !plan.kept.is_empty() {
+        println!("Would leave {} alone:", render::files(plan.kept.len()));
+        for (path, why) in plan.kept.iter().take(SHOWN) {
+            println!("  {path} {why}");
+        }
+        if plan.kept.len() > SHOWN {
+            println!("  and {} more", plan.kept.len() - SHOWN);
+        }
+    }
+    println!("\nChanged and removed files, and registry entries, are not undone.");
+    if !plan.files.is_empty() {
+        println!("Nothing has moved yet. To go ahead: aftermark undo {id} --yes{}", if all { " --all" } else { "" });
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_failures(report: &undo::Report) -> ExitCode {
+    for (path, why) in &report.failed {
+        eprintln!("Could not move {path}: {why}");
+    }
+    if report.failed.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}

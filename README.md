@@ -1,0 +1,63 @@
+# Aftermark
+
+Get a receipt for what any program changed on your Windows PC.
+
+![An Aftermark receipt](docs/receipt.png)
+
+Aftermark looks at your PC, runs a program, looks again and prints the difference: new, changed and removed files, installed programs, startup entries, services, drivers, scheduled tasks, `PATH` entries and environment variables.
+
+**It is not a sandbox.** The program runs for real, with the access you give it. Do not use Aftermark to try out malware.
+
+## Command line
+
+```console
+aftermark run -- setup.exe
+aftermark run --title "npm install" --png receipt.png -- npm install
+aftermark list
+aftermark show 1 --all
+aftermark undo 1          # preview only
+aftermark undo 1 --yes
+aftermark restore 1
+```
+
+The current folder is included, so it works for project tools as well as installers. `--watch FOLDER` adds a folder. `--only FOLDER` looks at that folder and nothing else on disk, which is much faster.
+
+`run` returns the program's exit code (codes above 255 become 1) and prints the receipt to standard error.
+
+## Desktop app
+
+Run `aftermark-gui`, then drop an `.exe`, `.msi`, `.bat` or `.cmd` file on the window. It is built with [GPUI](https://gpui.rs), the UI framework behind the Zed editor.
+
+## What undo does
+
+- Moves files the run added into quarantine. It never deletes them, and `restore` puts them back.
+- Skips files that changed after the run.
+- Skips loose files in shared folders, because another program may own them. `--all` includes them.
+- Stops if the run installed a program, service or driver. Use that program's own uninstaller, or `--force`.
+- Does not bring back changed or removed files, and does not touch the registry.
+
+## Limits
+
+- Anything else running at the same time can show up on the receipt. Close other apps for a cleaner one.
+- It looks at Program Files, ProgramData, AppData, the desktop and the top level of your user folder. Changes elsewhere, such as `C:\Windows`, are missed.
+- Temp folders, browser profiles and some Windows caches are left out because they change all the time.
+- A file created and deleted during the run leaves no trace.
+- When a program asks for administrator rights, its child processes cannot be followed. Start Aftermark as administrator to follow them.
+
+## Privacy
+
+Aftermark makes no network requests. Receipts are stored in `%LOCALAPPDATA%\Aftermark` and include the full command line, so avoid passing secrets as arguments. Values of environment variables are never stored. Receipt images shorten your user folder to `~`.
+
+## Build
+
+Needs [Rust](https://rustup.rs) and the Visual Studio C++ build tools. The right Rust version is picked up from `rust-toolchain.toml`.
+
+```console
+cargo build --release
+```
+
+This puts `aftermark.exe` and `aftermark-gui.exe` in `target\release`.
+
+## License
+
+[MIT](LICENSE). The bundled [Departure Mono](https://departuremono.com) font is under the [SIL Open Font License](crates/aftermark-core/assets/DepartureMono-LICENSE.txt).
