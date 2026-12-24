@@ -1,8 +1,9 @@
-# Aftermark
+<p align="center"><img src="docs/logo.png" width="112" alt=""></p>
+<h1 align="center">Aftermark</h1>
+<p align="center">Get a receipt for what any program changed on your computer.<br>For Windows and Linux.</p>
+<p align="center"><a href="https://github.com/ironbabatekkral/aftermark/releases/latest"><b>Download</b></a> · <a href="#command-line">Command line</a> · <a href="#sandbox">Sandbox</a> · <a href="#limits">Limits</a></p>
 
-Get a receipt for what any program changed on your computer. For Windows and Linux.
-
-![An Aftermark receipt](docs/receipt.png)
+![The Aftermark app showing the receipt of a demo installer, with three things worth a look](docs/app.png)
 
 Aftermark looks at your computer, runs a program, looks again and prints the difference: new, changed and removed files, installed programs, startup entries, services, drivers, scheduled tasks, firewall rules, root certificates, `PATH` entries and more. It also lists the servers the program connected to and points out what deserves a second look.
 
@@ -36,6 +37,14 @@ The current folder is included, so it works for project tools as well as install
 ## Desktop app
 
 Run `aftermark-gui`, then drop a program on the window: an `.exe`, `.msi`, `.bat` or `.cmd` file on Windows, any executable file on Linux. It is built with [GPUI](https://gpui.rs), the UI framework behind the Zed editor.
+
+![The start screen, with a large area to drop a program on](docs/start.png)
+
+![Choosing between running on this PC and in the sandbox](docs/choose.png)
+
+**Save image** turns a receipt into a picture you can share:
+
+<img src="docs/receipt.png" width="420" alt="A receipt saved as an image">
 
 ## Risks and connections
 

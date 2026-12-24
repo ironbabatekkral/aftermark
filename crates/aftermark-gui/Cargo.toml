@@ -7,9 +7,17 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-aftermark-core = { version = "0.3.0", path = "../aftermark-core" }
+aftermark-core = { version = "0.3.1", path = "../aftermark-core" }
 anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "7"
 futures = "0.3"
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

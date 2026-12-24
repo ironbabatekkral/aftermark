@@ -15,6 +15,8 @@ pub struct Header {
     pub id: u32,
     pub title: String,
     pub started: String,
+    #[serde(default)]
+    pub sandboxed: bool,
 }
 
 /// `%LOCALAPPDATA%\Aftermark` or `~/.local/share/Aftermark`, or `AFTERMARK_HOME` when set.

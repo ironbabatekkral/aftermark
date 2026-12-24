@@ -321,7 +321,7 @@ fn signed_size(bytes: i128) -> String {
     format!("{sign}{}", size(bytes.unsigned_abs() as u64))
 }
 
-fn duration(ms: u64) -> String {
+pub fn duration(ms: u64) -> String {
     let s = ms / 1000;
     match s {
         0..60 => format!("{}.{} s", s, ms % 1000 / 100),

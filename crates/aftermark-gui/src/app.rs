@@ -14,11 +14,12 @@ use anyhow::Result;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Div, ExternalPaths, FocusHandle, PathPromptOptions, Role,
-    ScrollHandle, SharedString, UniformListScrollHandle, Window, actions, div, ease_out_quint, prelude::*, px, rgb,
-    uniform_list,
+    Animation, AnimationExt, AnyElement, Context, Div, ExternalPaths, FocusHandle, FontWeight, PathPromptOptions, Role,
+    ScrollHandle, SharedString, Transformation, UniformListScrollHandle, Window, actions, div, ease_out_quint,
+    linear_color_stop, linear_gradient, percentage, prelude::*, px, relative, rgb, uniform_list,
 };
 
+use crate::icons::icon;
 use crate::theme::*;
 
 actions!(aftermark, [NextControl, PreviousControl]);
@@ -28,10 +29,16 @@ const NOT_RUNNABLE: &str = if cfg!(windows) {
 } else {
     "is not marked as a program. Run chmod +x on it first if you trust it."
 };
-const CHOICE: &str = if cfg!(windows) {
-    "Run it on this PC, with the same access as when you open it yourself. Or run it in a sandbox: it can go online, but cannot reach your files, and what it writes is deleted. Most installers need the first."
+const RUN_TEXT: &str = if cfg!(windows) {
+    "On this PC, with the same access as when you open it yourself. Most installers need this."
 } else {
-    "Run it on this computer, with the same access as when you start it yourself. Or run it in a sandbox: it can go online, but cannot reach your files, and what it writes is deleted. Programs with windows need the first."
+    "On this computer, with the same access as when you start it yourself."
+};
+const SANDBOX_TEXT: &str = "It cannot reach your files, and what it writes is deleted. It can still go online.";
+const LOOKUP_TEXT: &str = if cfg!(windows) {
+    "Site names are recorded when Aftermark runs as administrator. You can also ask DNS who these addresses belong to, which goes online."
+} else {
+    "DNS may know who these addresses belong to. Asking goes online."
 };
 const UI_FONT: &str = if cfg!(windows) { "Segoe UI" } else { ".SystemUIFont" };
 
@@ -348,168 +355,280 @@ impl Aftermark {
             Screen::Receipt(opened) => Some(opened.receipt.id),
             _ => None,
         };
-        let rows = self.history.iter().map(|r| {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut last_day = "";
+        for r in &self.history {
             let id = r.id;
-            let when = r.started.get(..16).unwrap_or(&r.started).replace('T', " ");
-            div()
-                .id(("receipt", id as usize))
-                .role(Role::Button)
-                .aria_label(format!("Receipt {id}, {}", r.title))
-                .tab_index(0)
-                .flex_none()
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(4.))
-                .border_2()
-                .border_color(gpui::transparent_black())
-                .focus_visible(|s| s.border_color(rgb(FOCUS)))
-                .map(|row| {
-                    if selected == Some(id) {
-                        row.bg(rgb(PAPER)).text_color(rgb(INK))
-                    } else {
-                        row.cursor_pointer().hover(|s| s.bg(rgb(COUNTER)))
-                    }
-                })
-                .child(div().truncate().child(r.title.clone()))
-                .child(
+            let (day, time) = (r.started.get(..10).unwrap_or_default(), r.started.get(11..16).unwrap_or_default());
+            if day != last_day {
+                last_day = day;
+                rows.push(
                     div()
+                        .pt(px(if rows.is_empty() { 0. } else { 14. }))
+                        .pb(px(6.))
+                        .px(px(10.))
                         .text_size(px(12.))
-                        .text_color(rgb(if selected == Some(id) { INK_SOFT } else { TEXT_SOFT }))
-                        .child(when),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.busy() {
-                        this.open(id, cx);
-                    }
-                }))
-        });
+                        .text_color(rgb(TEXT_SOFT))
+                        .child(day_name(day))
+                        .into_any_element(),
+                );
+            }
+            let active = selected == Some(id);
+            let (text, soft) = if active { (INK, INK_SOFT) } else { (TEXT, TEXT_SOFT) };
+            rows.push(
+                div()
+                    .id(("receipt", id as usize))
+                    .role(Role::Button)
+                    .aria_label(format!("Receipt {id}, {}", r.title))
+                    .tab_index(0)
+                    .flex_none()
+                    .px(px(10.))
+                    .py(px(7.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(px(7.))
+                    .border_2()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|s| s.border_color(rgb(FOCUS)))
+                    .text_color(rgb(text))
+                    .map(|row| {
+                        if active { row.bg(rgb(PAPER)) } else { row.cursor_pointer().hover(|s| s.bg(rgb(COUNTER_DIM))) }
+                    })
+                    .child(icon(if r.sandboxed { "shield" } else { "receipt" }, 18., soft))
+                    .child(div().flex_1().min_w_0().truncate().child(r.title.clone()))
+                    .child(div().flex_none().text_size(px(12.)).text_color(rgb(soft)).child(time.to_string()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.busy() {
+                            this.open(id, cx);
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
         div()
             .flex_none()
-            .w(px(232.))
+            .w(px(256.))
             .h_full()
             .flex()
             .flex_col()
             .bg(rgb(RAIL))
-            .p(px(12.))
-            .gap(px(16.))
-            .child(button("choose", "Choose a program", true).on_click(cx.listener(|this, _, _, cx| {
-                if !this.busy() {
-                    this.choose(cx);
-                }
-            })))
             .child(
-                div().id("history").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.)).children(rows),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(20.))
+                    .pt(px(18.))
+                    .pb(px(16.))
+                    .child(icon("receipt", 24., PAPER))
+                    .child(div().font_family("Departure Mono").text_size(px(20.)).child("Aftermark")),
+            )
+            .child(div().px(px(14.)).pb(px(18.)).child(
+                button("choose", "plus", "Choose a program", Kind::Primary).w_full().on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if !this.busy() {
+                            this.choose(cx);
+                        }
+                    },
+                )),
+            ))
+            .child(
+                div()
+                    .id("history")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(14.))
+                    .pb(px(14.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .children(rows),
             )
     }
 
-    fn message(&self, lines: impl IntoIterator<Item = AnyElement>) -> Div {
-        div()
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(paper(div().flex().flex_col().gap(px(14.)).pb(px(14.)).children(lines)))
+    fn centered(&self, content: impl IntoElement) -> Div {
+        div().flex_1().min_h_0().p(px(28.)).flex().items_center().justify_center().child(content)
     }
 
-    fn start_screen(&self) -> Div {
-        self.message([
-            heading("See what a program leaves behind").into_any_element(),
+    fn start_screen(&self, cx: &mut Context<Self>) -> Div {
+        self.centered(
             div()
-                .child("Drop an installer here, or choose one. Aftermark looks at your PC, runs the program, looks again and prints the difference.")
-                .into_any_element(),
-            div().text_color(rgb(INK_SOFT)).child("The program runs for real. This is not a sandbox.").into_any_element(),
-        ])
+                .id("drop-zone")
+                .size_full()
+                .max_w(px(760.))
+                .max_h(px(520.))
+                .rounded(px(18.))
+                .border_2()
+                .border_dashed()
+                .border_color(rgb(RAISED_LIT))
+                .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(RAISED)).border_color(rgb(AMBER)))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(16.))
+                .child(tile("drop", 72., PAPER, INK))
+                .child(heading("See what a program leaves behind").pt(px(8.)))
+                .child(
+                    div()
+                        .max_w(px(460.))
+                        .text_center()
+                        .text_color(rgb(TEXT_SOFT))
+                        .child("Drop an installer or any other program here. You get a receipt with the files it added, the settings it changed and the servers it talked to."),
+                )
+                .child(div().pt(px(8.)).child(
+                    button("choose-here", "plus", "Choose a program", Kind::Primary)
+                        .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
+                )),
+        )
     }
 
     fn confirm_screen(&self, program: &Path, cx: &mut Context<Self>) -> Div {
-        let (path, sandbox_path) = (program.to_path_buf(), program.to_path_buf());
-        self.message([
-            heading(&format!("Run {}?", file_name(program))).into_any_element(),
-            div().text_color(rgb(INK_SOFT)).child(program.display().to_string()).into_any_element(),
-            div().child(CHOICE).into_any_element(),
+        let choice = |id: &'static str, picture, title: &'static str, text: &'static str, in_sandbox| {
+            let program = program.to_path_buf();
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(title)
+                .tab_index(0)
+                .p(px(14.))
+                .flex()
+                .gap(px(14.))
+                .rounded(px(10.))
+                .border_2()
+                .border_color(rgb(PAPER_DIM))
+                .bg(rgb(PAPER_DIM))
+                .cursor_pointer()
+                .hover(|s| s.border_color(rgb(COUNTER)))
+                .active(|s| s.opacity(0.85))
+                .focus_visible(|s| s.border_color(rgb(COUNTER)))
+                .child(tile(picture, 40., COUNTER, PAPER))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().text_color(rgb(INK_SOFT)).child(text)),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.start(program.clone(), in_sandbox, cx)))
+        };
+        self.centered(paper(
             div()
                 .flex()
-                .gap(px(8.))
-                .child(
-                    button("run", "Run it", false)
-                        .on_click(cx.listener(move |this, _, _, cx| this.start(path.clone(), false, cx))),
-                )
-                .child(button("run-sandbox", "Run in sandbox", false).on_click(cx.listener(move |this, _, _, cx| {
-                    this.start(sandbox_path.clone(), true, cx);
-                })))
-                .child(button("cancel", "Cancel", true).border_color(rgb(INK_SOFT)).on_click(cx.listener(
-                    |this, _, _, cx| {
+                .flex_col()
+                .gap(px(12.))
+                .pb(px(14.))
+                .child(heading(&format!("Run {}?", file_name(program))))
+                .child(div().pb(px(6.)).text_color(rgb(INK_SOFT)).child(render::tilde(&program.to_string_lossy())))
+                .child(choice("run", "play", "Run it", RUN_TEXT, false))
+                .child(choice("run-sandbox", "shield", "Run in sandbox", SANDBOX_TEXT, true))
+                .child(div().pt(px(4.)).flex().child(button("cancel", "undo", "Cancel", Kind::OnPaper).on_click(
+                    cx.listener(|this, _, _, cx| {
                         this.screen = Screen::Start;
                         cx.notify();
-                    },
-                )))
-                .into_any_element(),
-        ])
+                    }),
+                ))),
+        ))
     }
 
     fn running_screen(&self, title: &str, phase: Phase, control: &Control) -> Div {
-        let (now, hint) = match phase {
-            Phase::LookingBefore => ("Looking at your PC", "The program starts when this is done."),
-            Phase::Running => (
-                "Running",
-                "Go through the program as usual. The receipt prints when it closes, or when you finish here.",
-            ),
-            Phase::WaitingForChildren => (
-                "Still running in the background",
-                "The program closed but left something open. Finish now if you are done with it.",
-            ),
-            Phase::LookingAfter => ("Looking again", "Comparing with the first look."),
-        };
-        let mut lines = vec![
-            heading(title).into_any_element(),
-            div().child(now).into_any_element(),
-            div().text_color(rgb(INK_SOFT)).child(hint).into_any_element(),
-        ];
-        if matches!(phase, Phase::Running | Phase::WaitingForChildren) {
-            let control = control.clone();
-            lines.push(
+        let step = |n: usize, now: usize, title: &'static str, text: &'static str| {
+            let mark = if n < now {
+                tile("check", 32., COUNTER, PAPER).into_any_element()
+            } else if n == now {
                 div()
+                    .size(px(32.))
+                    .flex_none()
                     .flex()
-                    .child(button("finish", "Finish now", false).on_click(move |_, _, _| control.finish()))
-                    .into_any_element(),
-            );
-        }
-        self.message(lines)
+                    .items_center()
+                    .justify_center()
+                    .child(icon("spinner", 26., COUNTER).with_animation(
+                        ("spin", n),
+                        Animation::new(Duration::from_millis(1100)).repeat(),
+                        |svg, t| svg.with_transformation(Transformation::rotate(percentage(t))),
+                    ))
+                    .into_any_element()
+            } else {
+                tile("clock", 32., PAPER_DIM, INK_SOFT).into_any_element()
+            };
+            div().flex().gap(px(14.)).child(mark).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pt(px(6.))
+                    .text_color(rgb(if n > now { INK_SOFT } else { INK }))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .when(n == now, |d| d.child(div().text_color(rgb(INK_SOFT)).child(text))),
+            )
+        };
+        let (now, waiting) = match phase {
+            Phase::LookingBefore => (0, false),
+            Phase::Running => (1, false),
+            Phase::WaitingForChildren => (1, true),
+            Phase::LookingAfter => (2, false),
+        };
+        let run_text = if waiting {
+            "The program closed but left something running. Finish now if you are done with it."
+        } else {
+            "Go through the program as usual. The receipt prints when it closes, or when you finish here."
+        };
+        let control = control.clone();
+        self.centered(paper(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(18.))
+                .pb(px(14.))
+                .child(heading(title))
+                .child(step(0, now, "Look at the computer", "The program starts when this is done."))
+                .child(step(1, now, "Run the program", run_text))
+                .child(step(2, now, "Look again", "Comparing with the first look."))
+                .when(now == 1, |d| {
+                    d.child(
+                        div().flex().pl(px(46.)).child(
+                            button("finish", "check", "Finish now", Kind::OnPaper)
+                                .on_click(move |_, _, _| control.finish()),
+                        ),
+                    )
+                }),
+        ))
     }
 
     fn receipt_screen(&self, opened: &Opened, cx: &mut Context<Self>) -> Div {
         let receipt = &opened.receipt;
         let strip = paper(receipt_text().children(opened.lines.iter().map(receipt_line)));
         let strip = if opened.just_printed {
-            // The slip feeds out of the top edge, once, when a run ends.
+            // The slip feeds out of the printer, once, when a run ends.
             div()
                 .overflow_hidden()
                 .child(strip)
                 .with_animation(
                     ("print", receipt.id as usize),
-                    Animation::new(Duration::from_millis(900)).with_easing(ease_out_quint()),
-                    |slip, t| if t < 1. { slip.max_h(px(80. + 1400. * t)) } else { slip },
+                    Animation::new(Duration::from_millis(1200)).with_easing(ease_out_quint()),
+                    |slip, t| if t < 1. { slip.max_h(px(60. + 1400. * t)) } else { slip },
                 )
                 .into_any_element()
         } else {
             strip.into_any_element()
         };
+        let strip = div()
+            .id("paper")
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.paper_scroll)
+            .px(px((PRINTER_WIDTH - PAPER_WIDTH) / 2.))
+            .pb(px(44.))
+            .child(strip);
 
         div()
             .flex_1()
             .min_h_0()
             .flex()
-            .child(
-                div()
-                    .id("paper")
-                    .flex_none()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.paper_scroll)
-                    .px(px(24.))
-                    .pb(px(24.))
-                    .child(strip),
-            )
+            .gap(px(28.))
+            .pl(px(24.))
+            .child(printer(strip))
             .child(self.details_panel(opened, cx))
     }
 
@@ -518,31 +637,43 @@ impl Aftermark {
         let worth = opened.findings.iter().filter(|f| f.level != Level::Info).count();
         let connections = opened.receipt.activity.as_ref().map_or(0, |a| a.connections.len());
         let tabs = [
-            ("Risks", worth, Tab::Risks),
-            ("Network", connections, Tab::Network),
-            ("New", count(Change::Added), Tab::Files(Change::Added)),
-            ("Changed", count(Change::Modified), Tab::Files(Change::Modified)),
-            ("Removed", count(Change::Removed), Tab::Files(Change::Removed)),
+            ("shield", "Risks", worth, Tab::Risks),
+            ("globe", "Network", connections, Tab::Network),
+            ("file", "New", count(Change::Added), Tab::Files(Change::Added)),
+            ("pencil", "Changed", count(Change::Modified), Tab::Files(Change::Modified)),
+            ("trash", "Removed", count(Change::Removed), Tab::Files(Change::Removed)),
         ];
         let tabs: Vec<_> = tabs
             .into_iter()
             .enumerate()
-            .map(|(n, (label, count, tab))| {
+            .map(|(n, (picture, label, count, tab))| {
                 let active = opened.tab == tab;
+                let color = if active { INK } else { TEXT_SOFT };
                 div()
                     .id(("tab", n))
                     .role(Role::Tab)
                     .aria_label(format!("{label}, {count}"))
                     .tab_index(0)
-                    .px(px(10.))
-                    .py(px(6.))
-                    .border_b_2()
-                    .border_color(if active { rgb(PAPER) } else { rgb(COUNTER) })
-                    .text_color(rgb(if active { TEXT } else { TEXT_SOFT }))
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(rgb(TEXT)))
+                    .h(px(34.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(7.))
+                    .border_2()
+                    .border_color(gpui::transparent_black())
+                    .text_color(rgb(color))
+                    .map(|tab| {
+                        if active {
+                            tab.bg(rgb(PAPER)).font_weight(FontWeight::SEMIBOLD)
+                        } else {
+                            tab.cursor_pointer().hover(|s| s.bg(rgb(RAISED)).text_color(rgb(TEXT)))
+                        }
+                    })
                     .focus_visible(|s| s.border_color(rgb(FOCUS)))
-                    .child(format!("{label} {count}"))
+                    .child(icon(picture, 17., color))
+                    .child(label)
+                    .child(div().text_color(rgb(if active { INK_SOFT } else { TEXT_SOFT })).child(count.to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.files_scroll = UniformListScrollHandle::new();
                         if let Some(opened) = this.opened() {
@@ -556,15 +687,14 @@ impl Aftermark {
         let body = match opened.tab {
             Tab::Risks => risks_list(opened),
             Tab::Network => network_list(opened, cx),
-            Tab::Files(change) if opened.rows.is_empty() => empty(match change {
-                Change::Added => "No new files in the watched folders.",
-                Change::Modified => "No existing files were changed.",
-                Change::Removed => "No files were removed.",
-            }),
+            Tab::Files(change) if opened.rows.is_empty() => match change {
+                Change::Added => empty("file", "No new files in the watched folders."),
+                Change::Modified => empty("pencil", "No existing files were changed."),
+                Change::Removed => empty("trash", "No files were removed."),
+            },
             Tab::Files(_) => uniform_list("files", opened.rows.len(), cx.processor(Self::file_rows))
                 .track_scroll(&self.files_scroll)
-                .flex_1()
-                .min_h_0()
+                .size_full()
                 .into_any_element(),
         };
 
@@ -574,12 +704,25 @@ impl Aftermark {
             .h_full()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .pt(px(16.))
-            .pr(px(20.))
-            .pb(px(16.))
-            .child(div().flex().flex_wrap().children(tabs))
-            .child(body)
+            .gap(px(16.))
+            .pt(px(24.))
+            .pr(px(24.))
+            .pb(px(20.))
+            .child(verdict(opened))
+            .child(div().flex().flex_wrap().gap(px(2.)).children(tabs))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .bg(rgb(TRAY))
+                    .p(px(8.))
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            )
             .child(self.actions(opened, cx))
     }
 
@@ -593,15 +736,20 @@ impl Aftermark {
                 let bytes = if file.change == Change::Removed { file.old_size } else { file.size };
                 // Files from the sandbox are already gone.
                 let path = (!opened.receipt.sandboxed).then(|| file.path.clone());
+                let shown = render::tilde(&file.path);
+                let split = shown.rfind(std::path::MAIN_SEPARATOR).map_or(0, |n| n + 1);
+                let (folder, name) = shown.split_at(split);
                 div()
                     .id(("file", n))
                     .w_full()
-                    .h(px(28.))
+                    .h(px(32.))
                     .px(px(10.))
                     .flex()
                     .items_center()
-                    .gap(px(12.))
-                    .rounded(px(3.))
+                    .gap(px(10.))
+                    .rounded(px(6.))
+                    .child(icon("file", 16., TEXT_SOFT))
+                    .child(div().flex_none().max_w(relative(0.6)).truncate().child(name.to_string()))
                     .child(
                         div()
                             .flex_1()
@@ -609,7 +757,9 @@ impl Aftermark {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis_middle()
-                            .child(render::tilde(&file.path)),
+                            .text_size(px(12.))
+                            .text_color(rgb(TEXT_SOFT))
+                            .child(folder.to_string()),
                     )
                     .child(div().flex_none().text_color(rgb(TEXT_SOFT)).child(render::size(bytes)))
                     .when_some(path, |row, path| {
@@ -628,21 +778,25 @@ impl Aftermark {
             return undo_preview(plan, row, cx);
         }
         let (has_new, _) = opened.receipt.count(Change::Added);
-        row.child(button("image", "Save image", true).on_click(cx.listener(|this, _, _, cx| this.save_image(cx))))
-            .when(opened.undone, |row| {
-                row.child(
-                    button("restore", "Put files back", false).on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
-                )
-            })
-            .when(!opened.undone && !opened.receipt.sandboxed && has_new > 0, |row| {
-                row.child(button("undo", "Undo new files", false).on_click(cx.listener(|this, _, _, cx| {
-                    this.notice = None;
-                    if let Some(opened) = this.opened() {
-                        opened.plan = Some(undo::plan(&opened.receipt, false));
-                    }
-                    cx.notify();
-                })))
-            })
+        row.child(
+            button("image", "image", "Save image", Kind::Primary)
+                .on_click(cx.listener(|this, _, _, cx| this.save_image(cx))),
+        )
+        .when(opened.undone, |row| {
+            row.child(
+                button("restore", "undo", "Put files back", Kind::Plain)
+                    .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
+            )
+        })
+        .when(!opened.undone && !opened.receipt.sandboxed && has_new > 0, |row| {
+            row.child(button("undo", "undo", "Undo new files", Kind::Plain).on_click(cx.listener(|this, _, _, cx| {
+                this.notice = None;
+                if let Some(opened) = this.opened() {
+                    opened.plan = Some(undo::plan(&opened.receipt, false));
+                }
+                cx.notify();
+            })))
+        })
     }
 }
 
@@ -663,8 +817,10 @@ fn undo_preview(plan: &Plan, row: Div, cx: &mut Context<Aftermark>) -> Div {
         .flex_col()
         .gap(px(8.))
         .p(px(14.))
-        .rounded(px(4.))
-        .bg(rgb(RAIL))
+        .rounded(px(12.))
+        .bg(rgb(TRAY))
+        .border_1()
+        .border_color(rgb(AMBER))
         .child(if blocked {
             format!(
                 "This run installed {}. Uninstall it the usual way instead, so nothing is left broken.",
@@ -675,25 +831,28 @@ fn undo_preview(plan: &Plan, row: Div, cx: &mut Context<Aftermark>) -> Div {
         })
         .when(!plan.kept.is_empty() && !blocked, |d| {
             let (path, why) = &plan.kept[0];
-            d.child(div().text_color(rgb(TEXT_SOFT)).child(format!(
-                "{} will stay. For example, {} {why}.",
-                plan.kept.len(),
-                file_name(Path::new(path))
-            )))
+            let name: String = file_name(Path::new(path)).chars().take(40).collect();
+            d.child(
+                div()
+                    .text_color(rgb(TEXT_SOFT))
+                    .child(format!("{} will stay. For example, {name} {why}.", render::files(plan.kept.len()))),
+            )
         })
         .child(
             row.when(!blocked && !plan.files.is_empty(), |row| {
                 row.child(
-                    button("confirm-undo", "Move to quarantine", true)
+                    button("confirm-undo", "undo", "Move to quarantine", Kind::Primary)
                         .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
                 )
             })
-            .child(button("cancel-undo", "Close", false).on_click(cx.listener(|this, _, _, cx| {
-                if let Some(opened) = this.opened() {
-                    opened.plan = None;
-                }
-                cx.notify();
-            }))),
+            .child(button("cancel-undo", "check", "Leave them", Kind::Plain).on_click(cx.listener(
+                |this, _, _, cx| {
+                    if let Some(opened) = this.opened() {
+                        opened.plan = None;
+                    }
+                    cx.notify();
+                },
+            ))),
         )
 }
 
@@ -703,57 +862,111 @@ impl Opened {
         self.rows = match tab {
             Tab::Files(change) => {
                 let matches = |(_, f): &(usize, &FileChange)| f.change == change && f.kind == FileKind::File;
-                self.receipt.files.iter().enumerate().filter(matches).map(|(n, _)| n).collect()
+                let mut rows: Vec<_> = self.receipt.files.iter().enumerate().filter(matches).map(|(n, _)| n).collect();
+                rows.sort_by_key(|n| {
+                    std::cmp::Reverse(self.receipt.files[*n].size.max(self.receipt.files[*n].old_size))
+                });
+                rows
             }
             _ => Vec::new(),
         };
     }
 }
 
-fn empty(text: &'static str) -> AnyElement {
-    div().flex_1().p(px(10.)).text_color(rgb(TEXT_SOFT)).child(text).into_any_element()
+fn empty(picture: &'static str, text: &'static str) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(12.))
+        .text_color(rgb(TEXT_SOFT))
+        .child(icon(picture, 36., RAISED_LIT))
+        .child(text)
+        .into_any_element()
 }
 
 const NOT_RECORDED: &str = "This receipt was made before version 0.2, so this was not recorded.";
 
+/// The answer most people came for, before any detail.
+fn verdict(opened: &Opened) -> Div {
+    let receipt = &opened.receipt;
+    let count = |level| opened.findings.iter().filter(|f| f.level == level).count();
+    let things = |n, one: &str, many: &str| if n == 1 { one.to_string() } else { format!("{n} {many}") };
+    let (picture, fill, color, headline) = match (count(Level::Warning), count(Level::Caution)) {
+        _ if receipt.activity.is_none() => ("info", RAISED, TEXT, "Risks were not recorded".into()),
+        (0, 0) => ("check", RAISED_LIT, TEXT, "No known warning signs".into()),
+        (0, n) => ("alert", AMBER, INK, things(n, "One thing worth a look", "things worth a look")),
+        (n, _) => ("alert", RED, 0xffffff, things(n, "One warning", "warnings")),
+    };
+    let place = if receipt.sandboxed { "Ran in the sandbox" } else { "Ran on this computer" };
+    let exit = receipt.exit_code.map_or("still running".into(), |c| format!("exit code {c}"));
+    div().flex().items_center().gap(px(16.)).child(tile(picture, 52., fill, color)).child(
+        div().flex_1().min_w_0().child(heading(&headline)).child(
+            div()
+                .truncate()
+                .text_color(rgb(TEXT_SOFT))
+                .child(format!("{place} for {}, {exit}", render::duration(receipt.duration_ms))),
+        ),
+    )
+}
+
 fn risks_list(opened: &Opened) -> AnyElement {
-    const SHOWN: usize = 6;
+    const SHOWN: usize = 5;
     if opened.receipt.activity.is_none() {
-        return empty(NOT_RECORDED);
+        return empty("shield", NOT_RECORDED);
+    }
+    if opened.findings.is_empty() {
+        return empty("shield", risk::NO_FINDINGS);
     }
     let clean = opened.findings.iter().all(|f| f.level == Level::Info);
-    let findings = opened.findings.iter().map(|f| {
-        let (fill, text) = match f.level {
-            Level::Warning => (RED, 0xffffff),
-            Level::Caution => (FOCUS, INK),
-            Level::Info => (RAISED, TEXT),
+    let findings = opened.findings.iter().enumerate().map(|(n, f)| {
+        let (picture, fill, color) = match f.level {
+            Level::Warning => ("alert", RED, 0xffffff),
+            Level::Caution => ("alert", AMBER, INK),
+            Level::Info => ("info", RAISED, TEXT),
         };
         let more = f.items.len().saturating_sub(SHOWN);
         div()
+            .p(px(14.))
             .flex()
-            .gap(px(12.))
-            .child(
-                div().flex_none().w(px(68.)).child(
-                    div()
-                        .rounded(px(3.))
-                        .bg(rgb(fill))
-                        .text_color(rgb(text))
-                        .text_size(px(12.))
-                        .flex()
-                        .justify_center()
-                        .child(f.level.label()),
-                ),
-            )
+            .gap(px(14.))
+            .when(n > 0 || clean, |d| d.border_t_1().border_color(rgb(LINE)))
+            .child(tile(picture, 34., fill, color))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(f.title))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .gap(px(12.))
+                            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(f.title))
+                            .child(
+                                div().flex_none().text_size(px(12.)).text_color(rgb(TEXT_SOFT)).child(f.level.label()),
+                            ),
+                    )
                     .child(div().text_color(rgb(TEXT_SOFT)).child(f.why))
-                    .children(f.items.iter().take(SHOWN).map(|item| {
-                        div().overflow_hidden().whitespace_nowrap().text_ellipsis_middle().child(render::tilde(item))
-                    }))
-                    .when(more > 0, |d| d.child(div().text_color(rgb(TEXT_SOFT)).child(format!("and {more} more")))),
+                    .child(
+                        div()
+                            .mt(px(8.))
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .bg(rgb(RAIL))
+                            .children(f.items.iter().take(SHOWN).map(|item| {
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis_middle()
+                                    .child(render::tilde(item))
+                            }))
+                            .when(more > 0, |d| {
+                                d.child(div().text_color(rgb(TEXT_SOFT)).child(format!("and {more} more")))
+                            }),
+                    ),
             )
     });
     div()
@@ -761,56 +974,93 @@ fn risks_list(opened: &Opened) -> AnyElement {
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .p(px(10.))
         .flex()
         .flex_col()
-        .gap(px(18.))
-        .when(clean, |d| d.child(risk::NO_FINDINGS))
+        .when(clean, |d| d.child(div().p(px(14.)).child(risk::NO_FINDINGS)))
         .children(findings)
         .into_any_element()
 }
 
 fn network_list(opened: &Opened, cx: &mut Context<Aftermark>) -> AnyElement {
-    let Some(activity) = &opened.receipt.activity else { return empty(NOT_RECORDED) };
+    let Some(activity) = &opened.receipt.activity else { return empty("globe", NOT_RECORDED) };
     if activity.connections.is_empty() {
-        return empty("No connections were seen. Very short ones can be missed.");
+        return empty("globe", "No connections were seen. Very short ones can be missed.");
     }
-    let rows = activity.connections.iter().map(|c| {
+    let rows = activity.connections.iter().enumerate().map(|(n, c)| {
+        let (label, fill, color) = match c.port {
+            443 => ("HTTPS".to_string(), RAISED, TEXT),
+            80 => ("HTTP".to_string(), AMBER, INK),
+            port => (format!("Port {port}"), AMBER, INK),
+        };
         div()
             .flex_none()
-            .child(div().truncate().child(c.target()))
-            .child(div().truncate().text_color(rgb(TEXT_SOFT)).child(format!("{} by {}", c.address, c.process)))
+            .px(px(14.))
+            .py(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .when(n > 0, |d| d.border_t_1().border_color(rgb(LINE)))
+            .child(icon("globe", 20., TEXT_SOFT))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(c.host.clone().unwrap_or_else(|| c.address.to_string())))
+                    .child(div().truncate().text_size(px(12.)).text_color(rgb(TEXT_SOFT)).child(if c.host.is_some() {
+                        format!("{} by {}", c.address, c.process)
+                    } else {
+                        format!("by {}", c.process)
+                    })),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(8.))
+                    .py(px(2.))
+                    .rounded(px(5.))
+                    .bg(rgb(fill))
+                    .text_color(rgb(color))
+                    .text_size(px(12.))
+                    .child(label),
+            )
     });
     div()
         .id("network")
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .p(px(10.))
         .flex()
         .flex_col()
-        .gap(px(10.))
         .children(rows)
         .when(activity.unnamed() > 0, |d| {
             let label = if opened.looking_up { "Looking up names" } else { "Look up names" };
             d.child(
                 div()
-                    .pt(px(8.))
+                    .p(px(14.))
+                    .border_t_1()
+                    .border_color(rgb(LINE))
                     .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(px(8.))
-                    .child(div().text_color(rgb(TEXT_SOFT)).child(
-                        if cfg!(windows) {
-                            "Run Aftermark as administrator to record site names. Or ask DNS who these addresses belong to, which goes online."
-                        } else {
-                            "DNS may know who these addresses belong to. Asking goes online."
-                        },
-                    ))
-                    .child(button("lookup", label, false).on_click(cx.listener(|this, _, _, cx| this.look_up_names(cx)))),
+                    .items_center()
+                    .gap(px(16.))
+                    .child(div().flex_1().min_w_0().text_color(rgb(TEXT_SOFT)).child(LOOKUP_TEXT))
+                    .child(
+                        button("lookup", "search", label, Kind::Plain)
+                            .on_click(cx.listener(|this, _, _, cx| this.look_up_names(cx))),
+                    ),
             )
         })
         .into_any_element()
+}
+
+/// Turns an ISO date into the way people say it.
+fn day_name(day: &str) -> String {
+    let today = chrono::Local::now().date_naive();
+    match day.parse::<chrono::NaiveDate>() {
+        Ok(d) if d == today => "Today".into(),
+        Ok(d) if Some(d) == today.pred_opt() => "Yesterday".into(),
+        Ok(d) => d.format("%-d %B %Y").to_string(),
+        Err(_) => day.into(),
+    }
 }
 
 fn run_in_sandbox(request: Request, control: &Control, on_phase: impl FnMut(Phase)) -> Result<Receipt> {
@@ -820,7 +1070,7 @@ fn run_in_sandbox(request: Request, control: &Control, on_phase: impl FnMut(Phas
 }
 
 fn heading(text: &str) -> Div {
-    div().text_size(px(22.)).line_height(px(28.)).font_weight(gpui::FontWeight::SEMIBOLD).child(text.to_string())
+    div().text_size(px(22.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(text.to_string())
 }
 
 fn file_name(path: &Path) -> String {
@@ -830,7 +1080,7 @@ fn file_name(path: &Path) -> String {
 impl Render for Aftermark {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match &self.screen {
-            Screen::Start => self.start_screen(),
+            Screen::Start => self.start_screen(cx),
             Screen::Confirm(program) => self.confirm_screen(program, cx),
             Screen::Running { title, phase, control } => self.running_screen(title, *phase, control),
             Screen::Receipt(opened) => self.receipt_screen(opened, cx),
@@ -840,11 +1090,10 @@ impl Render for Aftermark {
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &NextControl, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &PreviousControl, window, cx| window.focus_prev(cx)))
-            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(RAISED)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.offer(paths.paths().first(), cx)))
             .size_full()
             .flex()
-            .bg(rgb(COUNTER))
+            .bg(linear_gradient(160., linear_color_stop(rgb(COUNTER_LIT), 0.), linear_color_stop(rgb(COUNTER_DIM), 1.)))
             .text_color(rgb(TEXT))
             .font_family(UI_FONT)
             .text_size(px(14.))
