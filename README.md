@@ -8,6 +8,10 @@ Aftermark looks at your PC, runs a program, looks again and prints the differenc
 
 **It is not a sandbox.** The program runs for real, with the access you give it. Do not use Aftermark to try out malware.
 
+## Download
+
+Get the zip from the [latest release](https://github.com/ironbabatekkral/aftermark/releases/latest) and unpack it anywhere. It needs 64-bit Windows 10 or 11. The programs are not signed, so Windows SmartScreen may warn you the first time.
+
 ## Command line
 
 ```console
